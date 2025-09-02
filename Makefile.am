@@ -15,6 +15,10 @@ if ENABLE_ADDONS
 SUBDIRS += addons
 endif
 
+if ENABLE_AISIDEKICK
+SUBDIRS += ai-sidekick
+endif
+
 if ENABLE_AUTOCLOSE
 SUBDIRS += autoclose
 endif
