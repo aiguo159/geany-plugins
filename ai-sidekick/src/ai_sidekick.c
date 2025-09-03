@@ -23,6 +23,7 @@
 #endif
 
 #include <geanyplugin.h>
+#include "document.h"
 #include <geany.h>
 #include <libsoup/soup.h>
 #include <json-glib/json-glib.h>
@@ -482,14 +483,21 @@ static void reparent_chat_panel(void)
 
     GtkNotebook *notebook;
     if (show_in_editor)
+    {
         notebook = GTK_NOTEBOOK(geany_data->main_widgets->notebook);
+        gint page_num = gtk_notebook_insert_page(notebook, ai_chat_panel, gtk_label_new(_("AI Chat")), -1);
+        gtk_widget_show_all(GTK_WIDGET(notebook));
+        gtk_notebook_set_current_page(notebook, page_num);
+        gtk_widget_grab_focus(ai_chat_panel);
+    }
     else
+    {
         notebook = GTK_NOTEBOOK(geany_data->main_widgets->message_window_notebook);
-
-    gint page_num = gtk_notebook_append_page(notebook, ai_chat_panel, gtk_label_new(_("AI Chat")));
-    gtk_notebook_set_current_page(notebook, page_num);
-
-    gtk_widget_show_all(ai_chat_panel);
+        gint page_num = gtk_notebook_append_page(notebook, ai_chat_panel, gtk_label_new(_("AI Chat")));
+        gtk_widget_show_all(GTK_WIDGET(notebook));
+        gtk_notebook_set_current_page(notebook, page_num);
+        gtk_widget_grab_focus(ai_chat_panel);
+    }
 }
 
 GtkWidget *plugin_configure(GtkDialog *dialog)
@@ -598,6 +606,8 @@ void plugin_init(GeanyData *data)
     gtk_widget_show_all(chat_vbox);
     ai_chat_panel = chat_vbox;
 
+    g_object_set_data(G_OBJECT(ai_chat_panel), "is_ai_sidekick_panel", GINT_TO_POINTER(1));
+
     g_signal_connect(send_button, "clicked", G_CALLBACK(on_send_button_clicked), NULL);
     g_signal_connect(chat_input_entry, "activate", G_CALLBACK(on_send_button_clicked), NULL);
 
@@ -611,6 +621,10 @@ void plugin_init(GeanyData *data)
 
 void plugin_cleanup(void)
 {
+    GtkWidget *parent = gtk_widget_get_parent(ai_chat_panel);
+    if (parent)
+        gtk_container_remove(GTK_CONTAINER(parent), ai_chat_panel);
+
     gtk_widget_destroy(main_menu_item);
     gtk_widget_destroy(ai_chat_panel);
 
