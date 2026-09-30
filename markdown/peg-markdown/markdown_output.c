@@ -1,6 +1,6 @@
 /**********************************************************************
 
-  markdown_output.c - functions for printing Elements parsed by 
+  markdown_output.c - functions for printing Elements parsed by
                       markdown_peg.
   (c) 2008 John MacFarlane (jgm at berkeley dot edu).
 
@@ -27,9 +27,38 @@
 static int extensions;
 static int odf_type = 0;
 
+/* Global variables for index generation */
+typedef struct index_entry {
+    char *term;
+    char *anchor_id;  /* Now stores semantic anchor ID like "idx-algorithms" */
+} index_entry;
+
+static GSList *index_entries = NULL;
+static int index_counter = 0;
+
+/* Generate a semantic anchor ID from index term */
+static char* generate_anchor_id(const char* term) {
+    GString *id = g_string_new("idx-");
+    const char *p = term;
+
+    while (*p) {
+        if (g_ascii_isalnum(*p)) {
+            g_string_append_c(id, g_ascii_tolower(*p));
+        } else if (*p == ' ' || *p == '_' || *p == '-') {
+            g_string_append_c(id, '-');
+        } else if (*p == '+') {
+            g_string_append(id, "plus");
+        }
+        p++;
+    }
+
+    return g_string_free(id, FALSE);
+}
+
 static void print_html_string(GString *out, char *str, bool obfuscate);
 static void print_html_element_list(GString *out, element *list, bool obfuscate);
 static void print_html_element(GString *out, element *elt, bool obfuscate);
+static void print_html_element_with_index(GString *out, element *elt, element *index_elt, bool obfuscate);
 static void print_latex_string(GString *out, char *str);
 static void print_latex_element_list(GString *out, element *list);
 static void print_latex_element(GString *out, element *elt);
@@ -87,7 +116,7 @@ static bool list_contains_key(element *list, int key) {
 
  ***********************************************************************/
 
-/* print_html_string - print string, escaping for HTML  
+/* print_html_string - print string, escaping for HTML
  * If obfuscate selected, convert characters to hex or decimal entities at random */
 static void print_html_string(GString *out, char *str, bool obfuscate) {
     while (*str != '\0') {
@@ -118,10 +147,27 @@ static void print_html_string(GString *out, char *str, bool obfuscate) {
     }
 }
 
+/* Check if the next element is an INDEX */
+static bool next_is_index(element *elt) {
+    return (elt && elt->next && elt->next->key == INDEX);
+}
+
 /* print_html_element_list - print a list of elements as HTML */
 static void print_html_element_list(GString *out, element *list, bool obfuscate) {
     while (list != NULL) {
-        print_html_element(out, list, obfuscate);
+        if (list->key == INDEX) {
+            /* INDEX elements are handled by the previous element, skip them here */
+            list = list->next;
+            continue;
+        }
+
+        /* Check if next element is INDEX and handle current element accordingly */
+        if (next_is_index(list)) {
+            print_html_element_with_index(out, list, list->next, obfuscate);
+            list = list->next; /* Skip the INDEX element in next iteration */
+        } else {
+            print_html_element(out, list, obfuscate);
+        }
         list = list->next;
     }
 }
@@ -304,17 +350,104 @@ static void print_html_element(GString *out, element *elt, bool obfuscate) {
                 notenumber, notenumber, notenumber, notenumber);
         }
         break;
-    default: 
-        fprintf(stderr, "print_html_element encountered unknown element key = %d\n", elt->key); 
+    case INDEX:
+        /* INDEX elements are now handled by print_html_element_with_index, should not reach here */
+        break;
+    default:
+        fprintf(stderr, "print_html_element encountered unknown element key = %d\n", elt->key);
         exit(EXIT_FAILURE);
     }
+}
+
+/* print_html_element_with_index - print an element as HTML with index anchor wrapping */
+static void print_html_element_with_index(GString *out, element *elt, element *index_elt, bool obfuscate) {
+    char *anchor_id = generate_anchor_id(index_elt->contents.str);
+
+    /* Collect the index term */
+    index_entry *entry = malloc(sizeof(index_entry));
+    entry->term = strdup(index_elt->contents.str);
+    entry->anchor_id = strdup(anchor_id);
+    index_entries = g_slist_append(index_entries, entry);
+
+    switch (elt->key) {
+    case STR:
+        /* Wrap plain text with anchor */
+        g_string_append_printf(out, "<a id=\"%s\" class=\"index-term\">", anchor_id);
+        print_html_string(out, elt->contents.str, obfuscate);
+        g_string_append_printf(out, "</a>");
+        break;
+    case EMPH:
+        /* Wrap emphasis with anchor */
+        g_string_append_printf(out, "<a id=\"%s\" class=\"index-term\"><em>", anchor_id);
+        print_html_element_list(out, elt->children, obfuscate);
+        g_string_append_printf(out, "</em></a>");
+        break;
+    case STRONG:
+        /* Wrap strong with anchor */
+        g_string_append_printf(out, "<a id=\"%s\" class=\"index-term\"><strong>", anchor_id);
+        print_html_element_list(out, elt->children, obfuscate);
+        g_string_append_printf(out, "</strong></a>");
+        break;
+    case STRONG | EMPH:
+        /* Wrap strong emphasis with anchor */
+        g_string_append_printf(out, "<a id=\"%s\" class=\"index-term\"><strong><em>", anchor_id);
+        print_html_element_list(out, elt->children, obfuscate);
+        g_string_append_printf(out, "</em></strong></a>");
+        break;
+    default:
+        /* For other elements, wrap the whole element */
+        g_string_append_printf(out, "<a id=\"%s\" class=\"index-term\">", anchor_id);
+        print_html_element(out, elt, obfuscate);
+        g_string_append_printf(out, "</a>");
+        break;
+    }
+
+    free(anchor_id);
+}
+
+static gint compare_index_entries(gconstpointer a, gconstpointer b) {
+    const index_entry *entry_a = (const index_entry *)a;
+    const index_entry *entry_b = (const index_entry *)b;
+    return g_ascii_strcasecmp(entry_a->term, entry_b->term);
+}
+
+static void print_html_index(GString *out) {
+    GSList *entry_node;
+    index_entry *entry;
+
+    if (index_entries == NULL)
+        return;
+
+    g_string_append_printf(out, "<hr/>\n<h2 id=\"index\">Index</h2>\n<ul id=\"index-list\">\n");
+
+    /* Sort entries alphabetically by term */
+    index_entries = g_slist_sort(index_entries, compare_index_entries);
+
+    for (entry_node = index_entries; entry_node != NULL; entry_node = entry_node->next) {
+        entry = (index_entry*)entry_node->data;
+        g_string_append_printf(out, "  <li><a href=\"#%s\">%s</a></li>\n",
+                              entry->anchor_id, entry->term);
+    }
+
+    g_string_append_printf(out, "</ul>\n");
+
+    /* Clean up */
+    for (entry_node = index_entries; entry_node != NULL; entry_node = entry_node->next) {
+        entry = (index_entry*)entry_node->data;
+        free(entry->term);
+        free(entry->anchor_id);
+        free(entry);
+    }
+    g_slist_free(index_entries);
+    index_entries = NULL;
+    index_counter = 0;
 }
 
 static void print_html_endnotes(GString *out) {
     int counter = 0;
     GSList *note;
     element *note_elt;
-    if (endnotes == NULL) 
+    if (endnotes == NULL)
         return;
     note = g_slist_reverse(endnotes);
     g_string_append_printf(out, "<hr/>\n<ol id=\"notes\">");
@@ -399,10 +532,10 @@ static void print_latex_element(GString *out, element *elt) {
     case ELLIPSIS:
         g_string_append_printf(out, "\\ldots{}");
         break;
-    case EMDASH: 
+    case EMDASH:
         g_string_append_printf(out, "---");
         break;
-    case ENDASH: 
+    case ENDASH:
         g_string_append_printf(out, "--");
         break;
     case APOSTROPHE:
@@ -536,14 +669,14 @@ static void print_latex_element(GString *out, element *elt) {
             padded = 2;
             print_latex_element_list(out, elt->children);
             g_string_append_printf(out, "}");
-            padded = 0; 
+            padded = 0;
         }
         break;
     case REFERENCE:
         /* Nonprinting */
         break;
-    default: 
-        fprintf(stderr, "print_latex_element encountered unknown element key = %d\n", elt->key); 
+    default:
+        fprintf(stderr, "print_latex_element encountered unknown element key = %d\n", elt->key);
         exit(EXIT_FAILURE);
     }
 }
@@ -740,14 +873,14 @@ static void print_groff_mm_element(GString *out, element *elt, int count) {
             print_groff_mm_element_list(out, elt->children);
             pad(out, 1);
             g_string_append_printf(out, ".FE\n");
-            padded = 1; 
+            padded = 1;
         }
         break;
     case REFERENCE:
         /* Nonprinting */
         break;
-    default: 
-        fprintf(stderr, "print_groff_mm_element encountered unknown element key = %d\n", elt->key); 
+    default:
+        fprintf(stderr, "print_groff_mm_element encountered unknown element key = %d\n", elt->key);
         exit(EXIT_FAILURE);
     }
 }
@@ -758,7 +891,7 @@ static void print_groff_mm_element(GString *out, element *elt, int count) {
 
  ***********************************************************************/
 
-/* print_odf_code_string - print string, escaping for HTML and saving newlines 
+/* print_odf_code_string - print string, escaping for HTML and saving newlines
 */
 static void print_odf_code_string(GString *out, char *str) {
     char *tmp;
@@ -1101,6 +1234,10 @@ void print_element_list(GString *out, element *elt, int format, int exts) {
             pad(out, 2);
             print_html_endnotes(out);
         }
+        if (index_entries != NULL) {
+            pad(out, 2);
+            print_html_index(out);
+        }
         break;
     case LATEX_FORMAT:
         print_latex_element_list(out, elt);
@@ -1115,7 +1252,7 @@ void print_element_list(GString *out, element *elt, int format, int exts) {
         print_odf_footer(out);
         break;
     default:
-        fprintf(stderr, "print_element - unknown format = %d\n", format); 
+        fprintf(stderr, "print_element - unknown format = %d\n", format);
         exit(EXIT_FAILURE);
     }
 }

@@ -64,6 +64,7 @@ Doc =       BOM? a:StartList ( Block { a = cons($$, a); } )*
 
 Block =     BlankLine*
             ( BlockQuote
+            | FencedCodeBlock
             | Verbatim
             | Note
             | Reference
@@ -76,7 +77,7 @@ Block =     BlankLine*
             | Para
             | Plain )
 
-Para =      NonindentSpace a:Inlines BlankLine+
+Para =      NonindentSpace a:Inlines ( BlankLine+ | Newline )
             { $$ = a; $$->key = PARA; }
 
 Plain =     a:Inlines
@@ -131,6 +132,16 @@ VerbatimChunk = a:StartList
 Verbatim =     a:StartList ( VerbatimChunk { a = cons($$, a); } )+
                { $$ = mk_str_from_list(a, false);
                  $$->key = VERBATIM; }
+
+FencedCodeBlock = FencedCodeBlockStart a:StartList
+                  ( !FencedCodeBlockEnd < (!Newline .)* Newline > { a = cons(mk_str(yytext), a); } )*
+                  FencedCodeBlockEnd
+                  { $$ = mk_str_from_list(a, false);
+                    $$->key = VERBATIM; }
+
+FencedCodeBlockStart = NonindentSpace "```" (!Newline .)* Newline
+
+FencedCodeBlockEnd = NonindentSpace "```" (!Newline .)* Newline
 
 HorizontalRule = NonindentSpace
                  ( '*' Sp '*' Sp '*' (Sp '*')*
@@ -415,7 +426,7 @@ StyleBlock =    < InStyleTags >
                 }
 
 Inlines  =  a:StartList ( !Endline Inline { a = cons($$, a); }
-                        | c:Endline &Inline { a = cons(c, a); } )+ Endline?
+                        | c:Endline &Inline !( NonindentSpace ( "```" | Bullet | Enumerator | ">" | "#" ) ) { a = cons(c, a); } )+ Endline?
             { $$ = mk_list(LIST, a); }
 
 Inline  = Str
@@ -432,6 +443,7 @@ Inline  = Str
         | RawHtml
         | Entity
         | EscapedChar
+        | Index
         | Smart
         | Symbol
 
@@ -471,6 +483,9 @@ LineBreak = "  " NormalEndline
 Symbol =    < SpecialChar >
             { $$ = mk_str(yytext); }
 
+Index =     '\\' "index" '{' < ( !'\\' !'}' . )* > '}'
+            { $$ = mk_str(yytext); $$->key = INDEX; }
+
 # This keeps the parser from getting bogged down on long strings of '*' or '_',
 # or strings of '*' or '_' with space on each side:
 UlOrStarLine =  (UlLine | StarLine) { $$ = mk_str(yytext); }
@@ -501,13 +516,13 @@ Strong = StrongStar | StrongUl
 
 StrongStar =    "**" !Whitespace
                 a:StartList
-                ( !"**" b:Inline { a = cons(b, a); })+
+                ( !"**" !'*' b:Inline { a = cons(b, a); })+
                 "**"
                 { $$ = mk_list(STRONG, a); }
 
 StrongUl   =    "__" !Whitespace
                 a:StartList
-                ( !"__" b:Inline { a = cons(b, a); })+
+                ( !"__" !'_' b:Inline { a = cons(b, a); })+
                 "__"
                 { $$ = mk_list(STRONG, a); }
 
@@ -596,8 +611,8 @@ Label = '[' ( !'^' &{ extension(EXT_NOTES) } | &. &{ !extension(EXT_NOTES) } )
         ']'
         { $$ = mk_list(LIST, a); }
 
-RefSrc = < Nonspacechar+ > 
-         { $$ = mk_str(yytext); 
+RefSrc = < Nonspacechar+ >
+         { $$ = mk_str(yytext);
            $$->key = HTML; }
 
 RefTitle =  ( RefTitleSingle | RefTitleDouble | RefTitleParens | EmptyTitle )
@@ -623,7 +638,6 @@ Ticks5 = "`````" !'`'
 
 Code = ( Ticks1 Sp < ( ( !'`' Nonspacechar )+ | !Ticks1 '`'+ | !( Sp Ticks1 ) ( Spacechar | Newline !BlankLine ) )+ > Sp Ticks1
        | Ticks2 Sp < ( ( !'`' Nonspacechar )+ | !Ticks2 '`'+ | !( Sp Ticks2 ) ( Spacechar | Newline !BlankLine ) )+ > Sp Ticks2
-       | Ticks3 Sp < ( ( !'`' Nonspacechar )+ | !Ticks3 '`'+ | !( Sp Ticks3 ) ( Spacechar | Newline !BlankLine ) )+ > Sp Ticks3
        | Ticks4 Sp < ( ( !'`' Nonspacechar )+ | !Ticks4 '`'+ | !( Sp Ticks4 ) ( Spacechar | Newline !BlankLine ) )+ > Sp Ticks4
        | Ticks5 Sp < ( ( !'`' Nonspacechar )+ | !Ticks5 '`'+ | !( Sp Ticks5 ) ( Spacechar | Newline !BlankLine ) )+ > Sp Ticks5
        )

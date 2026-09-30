@@ -9,7 +9,7 @@
 struct Link {
     struct Element   *label;
     char             *url;
-    char             *title;    
+    char             *title;
 };
 
 typedef struct Link link;
@@ -20,7 +20,7 @@ union Contents {
     struct Link      *link;
 };
 
-/* Types of semantic values returned by parsers. */ 
+/* Types of semantic values returned by parsers. */
 enum keys { LIST,   /* A generic list of values.  For ordered and bullet lists, see below. */
             RAW,    /* Raw markdown to be processed further */
             SPACE,
@@ -49,7 +49,8 @@ enum keys { LIST,   /* A generic list of values.  For ordered and bullet lists, 
             HTMLBLOCK,
             HRULE,
             REFERENCE,
-            NOTE
+            NOTE,
+            INDEX
           };
 
 /* Semantic value of a parsing action. */

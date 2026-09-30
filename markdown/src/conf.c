@@ -30,9 +30,11 @@
 
 #define FONT_NAME_MAX  256
 #define COLOR_CODE_MAX 8
+#define DEFAULT_MATHJAX_URL "https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"
 #define DEFAULT_CONF \
   "[general]\n" \
   "template=\n" \
+  "export_with_markers=false\n" \
   "\n" \
   "[view]\n" \
   "position=0\n" \
@@ -56,8 +58,42 @@
   "      code {\n" \
   "        font-family: @@code_font_name@@;\n" \
   "        font-size: @@code_font_point_size@@pt;\n" \
+  "        background-color: #f5f5f5;\n" \
+  "        padding: 2px 4px;\n" \
+  "        border-radius: 3px;\n" \
+  "      }\n" \
+  "      pre {\n" \
+  "        font-family: @@code_font_name@@;\n" \
+  "        font-size: @@code_font_point_size@@pt;\n" \
+  "        background-color: #f5f5f5;\n" \
+  "        padding: 8px;\n" \
+  "        border-radius: 4px;\n" \
+  "        border: 1px solid #ddd;\n" \
+  "        overflow-x: auto;\n" \
+  "      }\n" \
+  "      pre code {\n" \
+  "        background-color: transparent;\n" \
+  "        padding: 0;\n" \
+  "        border-radius: 0;\n" \
+  "      }\n" \
+  "      .MathJax {\n" \
+  "        font-size: 1em !important;\n" \
   "      }\n" \
   "    </style>\n" \
+  "    <script type=\"text/javascript\" async\n" \
+  "      src=\"https://cdnjs.cloudflare.com/ajax/libs/mathjax/3.2.2/es5/tex-mml-chtml.min.js\">\n" \
+  "    </script>\n" \
+  "    <script type=\"text/javascript\">\n" \
+  "      window.MathJax = {\n" \
+  "        tex: {\n" \
+  "          inlineMath: [['$', '$'], ['\\\\(', '\\\\)']],\n" \
+  "          displayMath: [['$$', '$$'], ['\\\\[', '\\\\]']]\n" \
+  "        },\n" \
+  "        svg: {\n" \
+  "          fontCache: 'global'\n" \
+  "        }\n" \
+  "      };\n" \
+  "    </script>\n" \
   "  </head>\n" \
   "  <body>\n" \
   "    @@markdown@@\n" \
@@ -75,6 +111,10 @@ enum
   PROP_BG_COLOR,
   PROP_FG_COLOR,
   PROP_VIEW_POS,
+  PROP_EXPORT_WITH_MARKERS,
+  PROP_ENABLE_SCROLL_SYNC,
+  PROP_ENABLE_MATHJAX,
+  PROP_MATHJAX_URL,
   PROP_LAST
 };
 
@@ -98,6 +138,11 @@ struct _MarkdownConfigPrivate
     GtkWidget *bg_color_button;
     GtkWidget *fg_color_button;
     GtkWidget *tmpl_file_button;
+    GtkWidget *export_markers_check;
+    GtkWidget *scroll_sync_check;
+    GtkWidget *mathjax_check;
+    GtkWidget *mathjax_url_entry;
+    GtkWidget *mathjax_url_default_button;
   } widgets;
 };
 
@@ -213,6 +258,26 @@ markdown_config_set_property(GObject *obj, guint prop_id, const GValue *value, G
     case PROP_VIEW_POS:
       g_key_file_set_integer(conf->priv->kf, "view", "position",
         (gint) g_value_get_uint(value));
+      save_later = TRUE;
+      break;
+    case PROP_EXPORT_WITH_MARKERS:
+      g_key_file_set_boolean(conf->priv->kf, "general", "export_with_markers",
+        g_value_get_boolean(value));
+      save_later = TRUE;
+      break;
+    case PROP_ENABLE_SCROLL_SYNC:
+      g_key_file_set_boolean(conf->priv->kf, "general", "enable_scroll_sync",
+        g_value_get_boolean(value));
+      save_later = TRUE;
+      break;
+    case PROP_ENABLE_MATHJAX:
+      g_key_file_set_boolean(conf->priv->kf, "general", "enable_mathjax",
+        g_value_get_boolean(value));
+      save_later = TRUE;
+      break;
+    case PROP_MATHJAX_URL:
+      g_key_file_set_string(conf->priv->kf, "general", "mathjax_url",
+        g_value_get_string(value));
       save_later = TRUE;
       break;
     default:
@@ -334,6 +399,62 @@ markdown_config_get_property(GObject *obj, guint prop_id, GValue *value, GParamS
       g_value_set_uint(value, view_pos);
       break;
     }
+    case PROP_EXPORT_WITH_MARKERS:
+    {
+      GError *error = NULL;
+      gboolean export_with_markers;
+      export_with_markers = g_key_file_get_boolean(conf->priv->kf, "general",
+        "export_with_markers", &error);
+      if (error) {
+        export_with_markers = FALSE; /* default to false */
+        g_error_free(error);
+      }
+      g_value_set_boolean(value, export_with_markers);
+      break;
+    }
+    case PROP_ENABLE_SCROLL_SYNC:
+    {
+      GError *error = NULL;
+      gboolean enable_scroll_sync;
+      enable_scroll_sync = g_key_file_get_boolean(conf->priv->kf, "general",
+        "enable_scroll_sync", &error);
+      if (error) {
+        enable_scroll_sync = TRUE; /* default to true */
+        g_error_free(error);
+      }
+      g_value_set_boolean(value, enable_scroll_sync);
+      break;
+    }
+    case PROP_ENABLE_MATHJAX:
+    {
+      GError *error = NULL;
+      gboolean enable_mathjax;
+      enable_mathjax = g_key_file_get_boolean(conf->priv->kf, "general",
+        "enable_mathjax", &error);
+      if (error) {
+        enable_mathjax = TRUE; /* default to true */
+        g_error_free(error);
+      }
+      g_value_set_boolean(value, enable_mathjax);
+      break;
+    }
+    case PROP_MATHJAX_URL:
+    {
+      GError *error = NULL;
+      gchar *mathjax_url;
+      mathjax_url = g_key_file_get_string(conf->priv->kf, "general",
+        "mathjax_url", &error);
+      if (error) {
+        mathjax_url = g_strdup(DEFAULT_MATHJAX_URL);
+        g_error_free(error);
+      } else if (!mathjax_url || mathjax_url[0] == '\0') {
+        /* If empty string, use default */
+        g_free(mathjax_url);
+        mathjax_url = g_strdup(DEFAULT_MATHJAX_URL);
+      }
+      g_value_take_string(value, mathjax_url);
+      break;
+    }
     default:
       G_OBJECT_WARN_INVALID_PROPERTY_ID(obj, prop_id, pspec);
       break;
@@ -382,6 +503,19 @@ markdown_config_class_init(MarkdownConfigClass *klass)
   md_props[PROP_VIEW_POS] = g_param_spec_uint("view-pos", "ViewPosition",
     "Notebook where the view will be positioned", 0,
     MARKDOWN_CONFIG_VIEW_POS_MAX-1, (guint) MARKDOWN_CONFIG_VIEW_POS_SIDEBAR,
+    G_PARAM_READWRITE);
+  md_props[PROP_EXPORT_WITH_MARKERS] = g_param_spec_boolean("export-with-markers",
+    "ExportWithMarkers", "Include scroll sync markers when exporting HTML",
+    FALSE, G_PARAM_READWRITE);
+  md_props[PROP_ENABLE_SCROLL_SYNC] = g_param_spec_boolean("enable-scroll-sync",
+    "EnableScrollSync", "Enable editor-preview synchronization",
+    TRUE, G_PARAM_READWRITE);
+  md_props[PROP_ENABLE_MATHJAX] = g_param_spec_boolean("enable-mathjax",
+    "EnableMathJax", "Enable MathJax support for rendering math equations",
+    TRUE, G_PARAM_READWRITE);
+  md_props[PROP_MATHJAX_URL] = g_param_spec_string("mathjax-url",
+    "MathJaxURL", "URL of the MathJax library",
+    DEFAULT_MATHJAX_URL,
     G_PARAM_READWRITE);
 
   markdown_install_class_properties(g_object_class, PROP_LAST, md_props);
@@ -496,6 +630,12 @@ get_font_info(const gchar *font_desc, gchar **font_name, guint *font_size)
 }
 
 static void
+on_mathjax_url_default_clicked(GtkButton *button, MarkdownConfig *conf)
+{
+  gtk_entry_set_text(GTK_ENTRY(conf->priv->widgets.mathjax_url_entry), DEFAULT_MATHJAX_URL);
+}
+
+static void
 on_dialog_response(MarkdownConfig *conf, gint response_id, GtkDialog *dialog)
 {
   if (response_id == GTK_RESPONSE_APPLY || response_id == GTK_RESPONSE_OK) {
@@ -506,6 +646,7 @@ on_dialog_response(MarkdownConfig *conf, gint response_id, GtkDialog *dialog)
     guint fnt_size = 0, code_fnt_size = 0;
     const gchar *font_desc;
     MarkdownConfigViewPos view_pos;
+    gboolean export_with_markers, enable_scroll_sync, enable_mathjax;
 
     view_pos = pos_sidebar ? MARKDOWN_CONFIG_VIEW_POS_SIDEBAR : MARKDOWN_CONFIG_VIEW_POS_MSGWIN;
 
@@ -519,6 +660,11 @@ on_dialog_response(MarkdownConfig *conf, gint response_id, GtkDialog *dialog)
     get_font_info(font_desc, &code_fnt, &code_fnt_size);
 
     tmpl_file = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(conf->priv->widgets.tmpl_file_button));
+    export_with_markers = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(conf->priv->widgets.export_markers_check));
+    enable_scroll_sync = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(conf->priv->widgets.scroll_sync_check));
+    enable_mathjax = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(conf->priv->widgets.mathjax_check));
+
+    const gchar *mathjax_url = gtk_entry_get_text(GTK_ENTRY(conf->priv->widgets.mathjax_url_entry));
 
     g_object_set(conf,
                  "font-name", fnt,
@@ -529,6 +675,10 @@ on_dialog_response(MarkdownConfig *conf, gint response_id, GtkDialog *dialog)
                  "bg-color", bg_color,
                  "fg-color", fg_color,
                  "template-file", tmpl_file,
+                 "export-with-markers", export_with_markers,
+                 "enable-scroll-sync", enable_scroll_sync,
+                 "enable-mathjax", enable_mathjax,
+                 "mathjax-url", mathjax_url,
                  NULL);
 
     g_free(fnt);
@@ -543,8 +693,9 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
 {
   GSList *grp = NULL;
   GtkWidget *table, *label, *hbox, *wid;
-  gchar *tmpl_file=NULL, *fnt=NULL, *code_fnt=NULL, *bg=NULL, *fg=NULL;
+  gchar *tmpl_file=NULL, *fnt=NULL, *code_fnt=NULL, *bg=NULL, *fg=NULL, *mathjax_url=NULL;
   guint view_pos=0, fnt_sz=0, code_fnt_sz=0;
+  gboolean export_with_markers=FALSE, enable_scroll_sync=TRUE, enable_mathjax=TRUE;
 
   g_object_get(conf,
                "view-pos", &view_pos,
@@ -555,9 +706,13 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
                "bg-color", &bg,
                "fg-color", &fg,
                "template-file", &tmpl_file,
+               "export-with-markers", &export_with_markers,
+               "enable-scroll-sync", &enable_scroll_sync,
+               "enable-mathjax", &enable_mathjax,
+               "mathjax-url", &mathjax_url,
                NULL);
 
-  table = markdown_gtk_table_new(6, 2, FALSE);
+  table = markdown_gtk_table_new(12, 2, FALSE);
   markdown_gtk_table_set_col_spacing(MARKDOWN_GTK_TABLE(table), 6);
   markdown_gtk_table_set_row_spacing(MARKDOWN_GTK_TABLE(table), 6);
 
@@ -672,6 +827,57 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
     g_free(tmpl_file);
   }
 
+  { /* EXPORT WITH MARKERS CHECKBOX */
+    label = gtk_label_new(_("Export Options:"));
+    gtk_misc_set_alignment(GTK_MISC(label), 0.0, 0.5);
+    markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), label, 0, 1, 6, 7, GTK_FILL, GTK_FILL);
+
+    wid = gtk_check_button_new_with_label(_("Include scroll sync markers in exported HTML (debug)"));
+    conf->priv->widgets.export_markers_check = wid;
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(wid), export_with_markers);
+    markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), wid, 1, 2, 6, 7, GTK_FILL | GTK_EXPAND, GTK_FILL);
+  }
+
+  { /* SCROLL SYNC CHECKBOX */
+    label = gtk_label_new(_("Preview Options:"));
+    gtk_misc_set_alignment(GTK_MISC(label), 0.0, 0.5);
+    markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), label, 0, 1, 7, 8, GTK_FILL, GTK_FILL);
+
+    wid = gtk_check_button_new_with_label(_("Enable editor-preview sync"));
+    conf->priv->widgets.scroll_sync_check = wid;
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(wid), enable_scroll_sync);
+    markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), wid, 1, 2, 7, 8, GTK_FILL | GTK_EXPAND, GTK_FILL);
+  }
+
+  { /* MATHJAX CHECKBOX */
+    wid = gtk_check_button_new_with_label(_("Enable math support in markdown (MathJax)"));
+    conf->priv->widgets.mathjax_check = wid;
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(wid), enable_mathjax);
+    markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), wid, 1, 2, 8, 9, GTK_FILL | GTK_EXPAND, GTK_FILL);
+  }
+
+  { /* MATHJAX URL ENTRY */
+    label = gtk_label_new(_("MathJax URL:"));
+    gtk_misc_set_alignment(GTK_MISC(label), 0.0, 0.5);
+    markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), label, 0, 1, 9, 10, GTK_FILL, GTK_FILL);
+
+    wid = gtk_entry_new();
+    conf->priv->widgets.mathjax_url_entry = wid;
+    if (mathjax_url && mathjax_url[0]) {
+      gtk_entry_set_text(GTK_ENTRY(wid), mathjax_url);
+    }
+    markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), wid, 1, 2, 9, 10, GTK_FILL | GTK_EXPAND, GTK_FILL);
+
+    g_free(mathjax_url);
+  }
+
+  { /* MATHJAX URL DEFAULT BUTTON */
+    wid = gtk_button_new_with_label(_("Set to default"));
+    conf->priv->widgets.mathjax_url_default_button = wid;
+    g_signal_connect(wid, "clicked", G_CALLBACK(on_mathjax_url_default_clicked), conf);
+    markdown_gtk_table_attach(MARKDOWN_GTK_TABLE(table), wid, 1, 2, 10, 11, GTK_FILL, GTK_FILL);
+  }
+
   conf->priv->dlg_handle = g_signal_connect_swapped(dialog, "response",
     G_CALLBACK(on_dialog_response), conf);
 
@@ -709,4 +915,65 @@ void markdown_config_set_view_pos(MarkdownConfig *conf, MarkdownConfigViewPos vi
 {
   g_return_if_fail(MARKDOWN_IS_CONFIG(conf));
   g_object_set(conf, "view-pos", view_pos, NULL);
+}
+
+gboolean markdown_config_get_export_with_markers(MarkdownConfig *conf)
+{
+  gboolean export_with_markers;
+  g_return_val_if_fail(MARKDOWN_IS_CONFIG(conf), FALSE);
+  g_object_get(conf, "export-with-markers", &export_with_markers, NULL);
+  return export_with_markers;
+}
+
+void markdown_config_set_export_with_markers(MarkdownConfig *conf, gboolean export_with_markers)
+{
+  g_return_if_fail(MARKDOWN_IS_CONFIG(conf));
+  g_object_set(conf, "export-with-markers", export_with_markers, NULL);
+}
+
+gboolean markdown_config_get_enable_scroll_sync(MarkdownConfig *conf)
+{
+  gboolean enable_scroll_sync;
+  g_return_val_if_fail(MARKDOWN_IS_CONFIG(conf), TRUE);
+  g_object_get(conf, "enable-scroll-sync", &enable_scroll_sync, NULL);
+  return enable_scroll_sync;
+}
+
+void markdown_config_set_enable_scroll_sync(MarkdownConfig *conf, gboolean enable_scroll_sync)
+{
+  g_return_if_fail(MARKDOWN_IS_CONFIG(conf));
+  g_object_set(conf, "enable-scroll-sync", enable_scroll_sync, NULL);
+}
+
+gboolean markdown_config_get_enable_mathjax(MarkdownConfig *conf)
+{
+  gboolean enable_mathjax;
+  g_return_val_if_fail(MARKDOWN_IS_CONFIG(conf), TRUE);
+  g_object_get(conf, "enable-mathjax", &enable_mathjax, NULL);
+  return enable_mathjax;
+}
+
+void markdown_config_set_enable_mathjax(MarkdownConfig *conf, gboolean enable_mathjax)
+{
+  g_return_if_fail(MARKDOWN_IS_CONFIG(conf));
+  g_object_set(conf, "enable-mathjax", enable_mathjax, NULL);
+}
+
+gchar *markdown_config_get_mathjax_url(MarkdownConfig *conf)
+{
+  gchar *mathjax_url;
+  g_return_val_if_fail(MARKDOWN_IS_CONFIG(conf), g_strdup(DEFAULT_MATHJAX_URL));
+  g_object_get(conf, "mathjax-url", &mathjax_url, NULL);
+  /* Return default if URL is NULL or empty */
+  if (!mathjax_url || mathjax_url[0] == '\0') {
+    g_free(mathjax_url);
+    return g_strdup(DEFAULT_MATHJAX_URL);
+  }
+  return mathjax_url;
+}
+
+void markdown_config_set_mathjax_url(MarkdownConfig *conf, const gchar *mathjax_url)
+{
+  g_return_if_fail(MARKDOWN_IS_CONFIG(conf));
+  g_object_set(conf, "mathjax-url", mathjax_url, NULL);
 }

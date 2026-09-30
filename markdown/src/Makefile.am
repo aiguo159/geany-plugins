@@ -8,12 +8,20 @@ markdown_la_SOURCES = \
 	conf.c \
 	plugin.c \
 	viewer.c \
-	markdown-gtk-compat.c
+	markdown-gtk-compat.c \
+	table_processor.c \
+	footnote_processor.c \
+	scroll_sync.c \
+	html_post_processor.c
 
 noinst_HEADERS = \
 	conf.h \
 	viewer.h \
-	markdown-gtk-compat.h
+	markdown-gtk-compat.h \
+	table_processor.h \
+	footnote_processor.h \
+	scroll_sync.h \
+	html_post_processor.h
 
 
 markdown_la_CFLAGS = \

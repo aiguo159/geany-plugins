@@ -10,5 +10,6 @@ AC_DEFUN([GP_CHECK_AI_SIDEKICK],
     AC_CONFIG_FILES([
         ai-sidekick/Makefile
         ai-sidekick/src/Makefile
+        ai-sidekick/data/Makefile
     ])
 ])

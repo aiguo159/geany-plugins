@@ -69,6 +69,18 @@ gchar *markdown_config_get_dirname(MarkdownConfig *conf);
 MarkdownConfigViewPos markdown_config_get_view_pos(MarkdownConfig *conf);
 void markdown_config_set_view_pos(MarkdownConfig *conf, MarkdownConfigViewPos view_pos);
 
+gboolean markdown_config_get_export_with_markers(MarkdownConfig *conf);
+void markdown_config_set_export_with_markers(MarkdownConfig *conf, gboolean export_with_markers);
+
+gboolean markdown_config_get_enable_scroll_sync(MarkdownConfig *conf);
+void markdown_config_set_enable_scroll_sync(MarkdownConfig *conf, gboolean enable_scroll_sync);
+
+gboolean markdown_config_get_enable_mathjax(MarkdownConfig *conf);
+void markdown_config_set_enable_mathjax(MarkdownConfig *conf, gboolean enable_mathjax);
+
+gchar *markdown_config_get_mathjax_url(MarkdownConfig *conf);
+void markdown_config_set_mathjax_url(MarkdownConfig *conf, const gchar *mathjax_url);
+
 G_END_DECLS
 
 #endif /* MARKDOWN_CONF_H */

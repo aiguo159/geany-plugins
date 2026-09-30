@@ -158,16 +158,31 @@ static void
 update_markdown_viewer(MarkdownViewer *viewer)
 {
   GeanyDocument *doc = document_get_current();
+  MarkdownConfig *config = NULL;
+  gboolean scroll_sync_enabled;
+
+  g_object_get(viewer, "config", &config, NULL);
+  scroll_sync_enabled = markdown_config_get_enable_scroll_sync(config);
 
   if (DOC_VALID(doc) && g_strcmp0(doc->file_type->name, "Markdown") == 0) {
     gchar *text;
     text = (gchar*) scintilla_send_message(doc->editor->sci, SCI_GETCHARACTERPOINTER, 0, 0);
     markdown_viewer_set_markdown(viewer, text, doc->encoding);
     gtk_widget_set_sensitive(g_export_html, TRUE);
+
+    /* Enable scroll synchronization for markdown documents if enabled in config */
+    if (scroll_sync_enabled) {
+      markdown_viewer_enable_scroll_sync(viewer, doc->editor);
+    } else {
+      markdown_viewer_disable_scroll_sync(viewer);
+    }
   } else {
     markdown_viewer_set_markdown(viewer,
       _("The current document does not have a Markdown filetype."), "UTF-8");
     gtk_widget_set_sensitive(g_export_html, FALSE);
+
+    /* Disable scroll sync for non-markdown documents */
+    markdown_viewer_disable_scroll_sync(viewer);
   }
 
   markdown_viewer_queue_update(viewer);
@@ -180,13 +195,57 @@ update_markdown_viewer(MarkdownViewer *viewer)
                           (nt->modificationType & SC_MOD_INSERTTEXT) || \
                           (nt->modificationType & SC_MOD_DELETETEXT)))
 
+/* Check if event is a cursor position change */
+#define IS_CURSOR_NOTIF(nt) (nt->nmhdr.code == SCN_UPDATEUI && \
+                             (nt->updated & SC_UPDATE_SELECTION))
+
+/* Check if event is a scroll or paint event */
+#define IS_SCROLL_NOTIF(nt) (nt->nmhdr.code == SCN_PAINTED)
+
 /* Queue update of the markdown preview on editor text change. */
 static gboolean on_editor_notify(GObject *obj, GeanyEditor *editor,
   SCNotification *notif, MarkdownViewer *viewer)
 {
-  if (IS_MOD_NOTIF(notif)) {
-    update_markdown_viewer(viewer);
+  /* Use editor->document, not document_get_current().  With multi-panel layouts,
+   * document_get_current() returns the focused panel's doc, which differs from
+   * the editor that sent this notification.  The mismatch causes two bugs:
+   * (1) sync stops: SCN_PAINTED from the markdown editor is ignored when
+   *     document_get_current() returns a non-markdown doc from another panel;
+   * (2) nonstop preview scrolling: SCN_PAINTED from non-markdown editors drives
+   *     scroll sync while a markdown-holding panel has keyboard focus. */
+  GeanyDocument *doc = editor->document;
+  static GeanyDocument *last_doc = NULL;
+  static gint last_line = -1;
+
+  if (!DOC_VALID(doc))
+    return FALSE;
+
+  /* Reset position guard when the notifying document changes so the first
+   * cursor event on a newly activated markdown file always triggers a sync. */
+  if (doc != last_doc) {
+    last_doc = doc;
+    last_line = -1;
   }
+
+  if (IS_MOD_NOTIF(notif) && g_strcmp0(doc->file_type->name, "Markdown") == 0) {
+    update_markdown_viewer(viewer);
+    last_line = -1;
+  }
+
+  /* Handle cursor position changes for scroll sync.
+   * SCN_PAINTED (IS_SCROLL_NOTIF) fires on every repaint including cursor
+   * blink and hover, and conflicts with pop_scroll_pos restoring the saved
+   * position after HTML reloads.  Restrict to actual cursor/selection
+   * changes (SCN_UPDATEUI with SC_UPDATE_SELECTION) only. */
+  if (IS_CURSOR_NOTIF(notif) &&
+      g_strcmp0(doc->file_type->name, "Markdown") == 0) {
+    gint current_line = sci_get_current_line(editor->sci) + 1;
+    if (current_line != last_line) {
+      markdown_viewer_sync_to_line(viewer, current_line);
+      last_line = current_line;
+    }
+  }
+
   return FALSE; /* Allow others to handle this event too */
 }
 
@@ -194,7 +253,11 @@ static gboolean on_editor_notify(GObject *obj, GeanyEditor *editor,
  * activate, etc.) */
 static void on_document_signal(GObject *obj, GeanyDocument *doc, MarkdownViewer *viewer)
 {
-  update_markdown_viewer(viewer);
+  /* Only update when a Markdown document is involved.  Activating a
+   * non-Markdown document in any panel must not clear the preview or
+   * disable scroll sync for the Markdown editor in another panel. */
+  if (DOC_VALID(doc) && g_strcmp0(doc->file_type->name, "Markdown") == 0)
+    update_markdown_viewer(viewer);
 }
 
 /* Queue update of the markdown preview when a document's filetype is set */
@@ -307,8 +370,20 @@ static void on_export_as_html_activate(GtkMenuItem *item, MarkdownViewer *viewer
 
   while (!saved &&
          gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
-    gchar *html = markdown_viewer_get_html(viewer);
+    gchar *html;
     GError *error = NULL;
+    gboolean export_with_markers = FALSE;
+    MarkdownConfig *conf = NULL;
+
+    /* Get the config from the viewer to check export_with_markers setting */
+    g_object_get(viewer, "config", &conf, NULL);
+    if (conf) {
+      export_with_markers = markdown_config_get_export_with_markers(conf);
+    }
+
+    /* Generate HTML with or without markers based on config */
+    html = markdown_viewer_get_html_ex(viewer, export_with_markers);
+
     fn = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog));
     if (! g_file_set_contents(fn, html, -1, &error)) {
       dialogs_show_msgbox(GTK_MESSAGE_ERROR,

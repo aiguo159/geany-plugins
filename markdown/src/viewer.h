@@ -57,6 +57,12 @@ void markdown_viewer_set_markdown(MarkdownViewer *self, const gchar *text,
   const gchar *encoding);
 void markdown_viewer_queue_update(MarkdownViewer *self);
 gchar *markdown_viewer_get_html(MarkdownViewer *self);
+gchar *markdown_viewer_get_html_ex(MarkdownViewer *self, gboolean with_markers);
+
+/* Scroll synchronization */
+void markdown_viewer_enable_scroll_sync(MarkdownViewer *self, GeanyEditor *editor);
+void markdown_viewer_disable_scroll_sync(MarkdownViewer *self);
+void markdown_viewer_sync_to_line(MarkdownViewer *self, gint line_number);
 
 G_END_DECLS
 
