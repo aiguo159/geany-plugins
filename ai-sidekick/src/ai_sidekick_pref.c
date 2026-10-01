@@ -1104,6 +1104,12 @@ static void on_configure_response(GtkDialog *dialog, gint response_id, gpointer 
 		default: new_theme = "theme-default"; break;
 	}
 
+	if (g_strcmp0(new_theme, "theme-custom") != 0)
+	{
+		g_free(last_system_theme);
+		last_system_theme = g_strdup(new_theme);
+	}
+
 	g_key_file_set_string(config, "general", "ai_provider", provider ? provider : "");
 	g_key_file_set_string(config, "general", "api_key", key ? key : "");
 	g_key_file_set_string(config, "general", "openai_compatible_host", host ? host : "");
@@ -1175,9 +1181,6 @@ static void on_configure_response(GtkDialog *dialog, gint response_id, gpointer 
 	if (custom_file && *custom_file) {
 		g_free(custom_theme_file);
 		custom_theme_file = g_strdup(custom_file);
-
-		/* Update menu state to enable custom theme if valid */
-		update_theme_menu_state();
 	}
 
 	g_free(ai_provider);
@@ -1194,6 +1197,9 @@ static void on_configure_response(GtkDialog *dialog, gint response_id, gpointer 
 	socket_timeout = timeout;
 	if (soup_session)
 		soup_session_set_timeout(soup_session, socket_timeout);
+
+	update_theme_menu_state();
+	reload_chat_display();
 
 	if (show_in_editor != new_show_in_editor)
 	{

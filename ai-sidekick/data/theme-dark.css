@@ -1,0 +1,86 @@
+/* AI Sidekick - Dark Theme */
+
+body {
+    background-color: #1e1e1e;
+    color: #d4d4d4;
+}
+
+article {
+    max-width: 90%;
+}
+
+article[data-role='user'] {
+    background-color: #1a2332;
+    border-left: 4px solid #64b5f6;
+    margin-left: auto;
+}
+
+article[data-role='ai'] {
+    background-color: #252525;
+    border-left: 4px solid #81c784;
+}
+
+article[data-role='error'] {
+    background-color: #3a1f1f;
+    border-left: 4px solid #e57373;
+}
+
+article header {
+    color: #d4d4d4;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+article header strong {
+    color: #90caf9;
+}
+
+article header small {
+    color: #9e9e9e;
+}
+
+.message-content {
+    color: #d4d4d4;
+}
+
+/* Code blocks */
+pre {
+    background-color: #1e1e1e !important;
+    border: 1px solid #3e3e3e;
+}
+
+code {
+    background-color: #2d2d2d;
+    color: #f48fb1;
+}
+
+/* Copy button */
+.copy-btn {
+    background-color: #1976d2;
+    color: white;
+}
+
+.copy-btn:hover {
+    background-color: #1565c0;
+}
+
+/* Links */
+a {
+    color: #64b5f6;
+}
+
+a:hover {
+    color: #90caf9;
+}
+
+/* Scrollbar */
+::-webkit-scrollbar {
+    background: #1e1e1e;
+}
+
+::-webkit-scrollbar-thumb {
+    background: #424242;
+}
+
+::-webkit-scrollbar-thumb:hover {
+    background: #616161;
+}

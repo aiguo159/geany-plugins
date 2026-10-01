@@ -1,0 +1,29 @@
+/* AI Sidekick - Default Theme (Minimal) */
+/* This theme relies on Pico.css defaults with minimal customization */
+
+article {
+    max-width: 90%;
+}
+
+article[data-role='user'] {
+    border-left: 4px solid var(--primary, #2196f3);
+    margin-left: auto;
+}
+
+article[data-role='ai'] {
+    border-left: 4px solid var(--secondary, #4caf50);
+}
+
+article[data-role='error'] {
+    border-left: 4px solid var(--del-color, #f44336);
+    background-color: var(--del-background-color, #ffebee);
+}
+
+article header small {
+    opacity: 0.7;
+}
+
+.copy-btn {
+    font-size: 0.875rem;
+    padding: 0.25rem 0.5rem;
+}

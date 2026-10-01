@@ -38,37 +38,93 @@
 /* Get the full path to a theme CSS file */
 gchar *get_theme_path(const gchar *theme_name)
 {
-	gchar *theme_file = NULL;
-
-	if (!geany_data || !geany_data->app || !geany_data->app->configdir)
+	if (!theme_name || !*theme_name)
 		return NULL;
 
-	/* Try user's config directory first */
-	gchar *user_theme_dir = g_strconcat(geany_data->app->configdir, G_DIR_SEPARATOR_S,
-	                                     "plugins", G_DIR_SEPARATOR_S,
-	                                     "ai-sidekick", G_DIR_SEPARATOR_S, "themes", G_DIR_SEPARATOR_S, NULL);
-	gchar *user_theme_path = g_strconcat(user_theme_dir, theme_name, ".css", NULL);
+	gchar *filename = g_strconcat(theme_name, ".css", NULL);
+	gchar *path = NULL;
 
-	if (g_file_test(user_theme_path, G_FILE_TEST_EXISTS))
+	/* 1. Try user's config directory first */
+	if (geany_data && geany_data->app && geany_data->app->configdir)
 	{
-		theme_file = user_theme_path;
-		g_free(user_theme_dir);
-		return theme_file;
+		path = g_build_filename(geany_data->app->configdir, "plugins",
+		                        "ai-sidekick", "themes", filename, NULL);
+		if (g_file_test(path, G_FILE_TEST_EXISTS))
+		{
+			g_free(filename);
+			return path;
+		}
+		g_free(path);
 	}
 
-	g_free(user_theme_path);
-	g_free(user_theme_dir);
-
-	/* Try system data directory */
-	gchar *system_theme_path = g_strconcat(PLUGINDATADIR, G_DIR_SEPARATOR_S,
-	                                        theme_name, ".css", NULL);
-
-	if (g_file_test(system_theme_path, G_FILE_TEST_EXISTS))
+	/* 2. Try PLUGINDATADIR (defined by build system) */
+#ifdef PLUGINDATADIR
+	path = g_build_filename(PLUGINDATADIR, filename, NULL);
+	if (g_file_test(path, G_FILE_TEST_EXISTS))
 	{
-		return system_theme_path;
+		g_free(filename);
+		return path;
+	}
+	g_free(path);
+#endif
+
+	/* 3. Try geany_data->app->datadir with both hyphen and underscore */
+	if (geany_data && geany_data->app && geany_data->app->datadir)
+	{
+		path = g_build_filename(geany_data->app->datadir, "geany-plugins", "ai-sidekick", filename, NULL);
+		if (g_file_test(path, G_FILE_TEST_EXISTS))
+		{
+			g_free(filename);
+			return path;
+		}
+		g_free(path);
+
+		path = g_build_filename(geany_data->app->datadir, "geany-plugins", "ai_sidekick", filename, NULL);
+		if (g_file_test(path, G_FILE_TEST_EXISTS))
+		{
+			g_free(filename);
+			return path;
+		}
+		g_free(path);
 	}
 
-	g_free(system_theme_path);
+	/* 4. Common installation directory fallbacks */
+	const gchar *const sys_prefixes[] = {
+		"/opt/share/geany-plugins/ai-sidekick",
+		"/opt/share/geany-plugins/ai_sidekick",
+		"/usr/local/share/geany-plugins/ai-sidekick",
+		"/usr/share/geany-plugins/ai-sidekick",
+		NULL
+	};
+	for (gint i = 0; sys_prefixes[i] != NULL; i++)
+	{
+		path = g_build_filename(sys_prefixes[i], filename, NULL);
+		if (g_file_test(path, G_FILE_TEST_EXISTS))
+		{
+			g_free(filename);
+			return path;
+		}
+		g_free(path);
+	}
+
+	/* 5. In-tree development/test fallbacks */
+	path = g_build_filename("data", filename, NULL);
+	if (g_file_test(path, G_FILE_TEST_EXISTS))
+	{
+		g_free(filename);
+		return path;
+	}
+	g_free(path);
+
+	path = g_build_filename("..", "data", filename, NULL);
+	if (g_file_test(path, G_FILE_TEST_EXISTS))
+	{
+		g_free(filename);
+		return path;
+	}
+	g_free(path);
+
+	g_free(filename);
 	return NULL;
 }
 
@@ -167,16 +223,53 @@ gboolean validate_custom_theme(const gchar *filepath)
 /* Build HTML header with current theme */
 GString *build_html_header(void)
 {
-	GString *header = g_string_new(
-		"<!DOCTYPE html><html><head>"
+	const gchar *data_theme = "auto";
+	const gchar *hljs_style = "atom-one-dark";
+
+	if (g_strcmp0(css_theme, "theme-dark") == 0)
+	{
+		data_theme = "dark";
+		hljs_style = "atom-one-dark";
+	}
+	else if (g_strcmp0(css_theme, "theme-light") == 0)
+	{
+		data_theme = "light";
+		hljs_style = "github";
+	}
+	else if (g_strcmp0(css_theme, "theme-custom") == 0)
+	{
+		if (g_strcmp0(last_system_theme, "theme-light") == 0)
+		{
+			data_theme = "light";
+			hljs_style = "github";
+		}
+		else
+		{
+			data_theme = "dark";
+			hljs_style = "atom-one-dark";
+		}
+	}
+
+	GString *header = g_string_sized_new(4096);
+	if (g_strcmp0(data_theme, "auto") == 0)
+	{
+		g_string_append(header, "<!DOCTYPE html><html><head>");
+	}
+	else
+	{
+		g_string_append_printf(header, "<!DOCTYPE html><html data-theme='%s'><head>", data_theme);
+	}
+
+	g_string_append(header,
 		"<meta charset='utf-8'>"
 		"<meta name='viewport' content='width=device-width, initial-scale=1'>"
+		"<link rel='stylesheet' href='https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css'>");
 
-		/* Pico.css framework for beautiful styling (10KB) */
-		"<link rel='stylesheet' href='https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css'>"
+	g_string_append_printf(header,
+		"<link rel='stylesheet' href='https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11/build/styles/%s.min.css'>",
+		hljs_style);
 
-		/* Highlight.js for syntax highlighting (6KB core) */
-		"<link rel='stylesheet' href='https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11/build/styles/atom-one-dark.min.css'>"
+	g_string_append(header,
 		"<script src='https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11/build/highlight.min.js'></script>"
 
 		/* MathJax for mathematical equations */
@@ -329,7 +422,7 @@ gchar *markdown_to_html(const gchar *markdown_text)
 #else
 	/* Use PEG-markdown library (same as markdown plugin in GPL mode) */
 	html_output = markdown_to_string((char*)enhanced_markdown,
-	                                 EXT_SMART | EXT_FILTER_HTML,  /* Extensions */
+	                                 EXT_SMART,                    /* Extensions */
 	                                 HTML_FORMAT);                 /* Output format */
 #endif
 

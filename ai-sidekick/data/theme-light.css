@@ -1,0 +1,86 @@
+/* AI Sidekick - Light Theme */
+
+body {
+    background-color: #ffffff;
+    color: #212121;
+}
+
+article {
+    max-width: 90%;
+}
+
+article[data-role='user'] {
+    background-color: #e3f2fd;
+    border-left: 4px solid #2196f3;
+    margin-left: auto;
+}
+
+article[data-role='ai'] {
+    background-color: #f8f9fa;
+    border-left: 4px solid #4caf50;
+}
+
+article[data-role='error'] {
+    background-color: #ffebee;
+    border-left: 4px solid #f44336;
+}
+
+article header {
+    color: #333333;
+    border-bottom: 1px solid rgba(0, 0, 0, 0.1);
+}
+
+article header strong {
+    color: #1976d2;
+}
+
+article header small {
+    color: #757575;
+}
+
+.message-content {
+    color: #212121;
+}
+
+/* Code blocks */
+pre {
+    background-color: #f6f8fa !important;
+    border: 1px solid #d0d7de;
+}
+
+code {
+    background-color: #f6f8fa;
+    color: #24292f;
+}
+
+/* Copy button */
+.copy-btn {
+    background-color: #2196f3;
+    color: white;
+}
+
+.copy-btn:hover {
+    background-color: #1976d2;
+}
+
+/* Links */
+a {
+    color: #0969da;
+}
+
+a:hover {
+    color: #1a7f37;
+}
+
+/* Scrollbar */
+::-webkit-scrollbar {
+    background: #f1f1f1;
+}
+
+::-webkit-scrollbar-thumb {
+    background: #c1c1c1;
+}
+
+::-webkit-scrollbar-thumb:hover {
+    background: #a8a8a8;
+}

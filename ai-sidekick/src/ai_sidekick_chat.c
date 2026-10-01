@@ -82,27 +82,29 @@ void reload_chat_display(void)
 	}
 
 	const gchar *body_start = strstr(chat_history->str, "</head><body>");
-	if (!body_start)
+	if (!body_start || strstr(body_start + strlen("</head><body>"), "<article") == NULL)
 	{
-		DBG_STR_LOG("reload_chat_display: no body found, rebuilding header only");
+		DBG_STR_LOG("reload_chat_display: no articles yet, rebuilding header only");
 		g_string_free(chat_history, TRUE);
 		chat_history = build_html_header();
+		GString *complete_html = g_string_new(chat_history->str);
+		g_string_append(complete_html, "</body></html>");
+		webkit_web_view_load_html(WEBKIT_WEB_VIEW(chat_textview), complete_html->str, NULL);
+		g_string_free(complete_html, TRUE);
 		return;
 	}
 
 	body_start += strlen("</head><body>");
 
-	/* Check if there's any article content */
-	if (!*body_start || strstr(body_start, "<article") == NULL)
-	{
-		DBG_STR_LOG("reload_chat_display: no articles yet, rebuilding header only");
-		g_string_free(chat_history, TRUE);
-		chat_history = build_html_header();
-		return;
-	}
-
 	/* Save all article content */
 	gchar *articles = g_strdup(body_start);
+	gchar *end_pos = strstr(articles, "<script>");
+	if (end_pos)
+		*end_pos = '\0';
+	end_pos = strstr(articles, "</body>");
+	if (end_pos)
+		*end_pos = '\0';
+
 	DBG_FMT_LOG("reload_chat_display: extracted %zu bytes of article content", strlen(articles));
 
 	/* Rebuild chat_history with new theme header */
@@ -340,6 +342,10 @@ GtkWidget *chat_panel_create(void)
 	g_signal_connect(chat_input_entry, "activate", G_CALLBACK(on_send_button_clicked), NULL);
 
 	chat_history = build_html_header();
+	GString *initial_html = g_string_new(chat_history->str);
+	g_string_append(initial_html, "</body></html>");
+	webkit_web_view_load_html(WEBKIT_WEB_VIEW(chat_textview), initial_html->str, NULL);
+	g_string_free(initial_html, TRUE);
 
 	return ai_chat_panel;
 }
