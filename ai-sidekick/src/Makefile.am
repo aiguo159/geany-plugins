@@ -3,7 +3,19 @@ plugin = ai_sidekick
 
 geanyplugins_LTLIBRARIES = ai_sidekick.la
 
-ai_sidekick_la_SOURCES = ai_sidekick.c ../../markdown/src/table_processor.c ../../markdown/src/footnote_processor.c
+ai_sidekick_la_SOURCES = \
+	ai_sidekick.c \
+	ai_sidekick.h \
+	ai_sidekick_pref.c \
+	ai_sidekick_pref.h \
+	ai_sidekick_render.c \
+	ai_sidekick_render.h \
+	ai_sidekick_ai.c \
+	ai_sidekick_ai.h \
+	ai_sidekick_chat.c \
+	ai_sidekick_chat.h \
+	../../markdown/src/table_processor.c \
+	../../markdown/src/footnote_processor.c
 ai_sidekick_la_CPPFLAGS = \
 	$(AM_CPPFLAGS) \
 	-DGEANY_VERSION=\"$(GEANY_VERSION)\" \
