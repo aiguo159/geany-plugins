@@ -80,15 +80,18 @@ static gchar *custom_theme_file = NULL;
 static gchar *last_system_theme = NULL;
 static guint socket_timeout = 300;
 static gboolean show_in_editor = FALSE;
-static gint model_dropdown_max_items = 50;
+static gint model_dropdown_max_items = 25;
 
 static SoupSession *soup_session = NULL;
 
 typedef struct {
-	GtkWidget *button;          /* GtkMenuButton */
+	GtkWidget *button;          /* GtkToggleButton */
 	GtkWidget *label;           /* GtkLabel displaying current selected model */
-	GtkWidget *popover;         /* GtkPopover */
+	GtkWidget *arrow;           /* GtkImage pan-down / pan-up */
+	GtkWidget *popup;           /* GtkWindow(GTK_WINDOW_POPUP) */
+	GtkWidget *pop_box;         /* GtkBox inside popup */
 	GtkWidget *search_entry;    /* GtkSearchEntry */
+	GtkWidget *close_button;    /* GtkButton 'X' to close popup */
 	GtkWidget *scrolled_window; /* GtkScrolledWindow */
 	GtkWidget *list_box;        /* GtkListBox */
 	GList     *all_models;      /* GList of gchar* model names */
@@ -104,7 +107,6 @@ static struct
 	GtkWidget *check_button;
 	GtkWidget *status_icon;
 	ModelSelector *model_selector;
-	GtkWidget *max_items_spin;
 	GtkWidget *timeout_spin;
 	GtkWidget *show_in_editor_check;
 	GtkWidget *theme_combo;
@@ -255,7 +257,15 @@ static void save_config(void) {
     if (openai_compatible_host)
         g_key_file_set_string(config, "general", "openai_compatible_host", openai_compatible_host);
     if (selected_model)
+    {
         g_key_file_set_string(config, "general", "selected_model", selected_model);
+        if (ai_provider && *ai_provider)
+        {
+            gchar *sel_key = g_strdup_printf("selected_model_%s", ai_provider);
+            g_key_file_set_string(config, "general", sel_key, selected_model);
+            g_free(sel_key);
+        }
+    }
     if (css_theme)
         g_key_file_set_string(config, "general", "css_theme", css_theme);
 
@@ -1129,6 +1139,9 @@ static void on_help_edit_activated(GtkMenuItem *menuitem, gpointer gdata)
 
 static void save_models(const gchar *provider, GList *models)
 {
+	if (!config_file || !provider || !*provider)
+		return;
+
 	GKeyFile *config = g_key_file_new();
 	g_key_file_load_from_file(config, config_file, G_KEY_FILE_NONE, NULL);
 
@@ -1160,12 +1173,16 @@ static gboolean model_filter_func(GtkListBoxRow *row, gpointer user_data);
 static void on_model_search_changed(GtkEditable *editable, gpointer user_data);
 static void on_model_search_activated(GtkEntry *entry, gpointer user_data);
 static gboolean on_model_search_key_press(GtkWidget *widget, GdkEventKey *event, gpointer user_data);
+static gboolean on_model_list_box_key_press(GtkWidget *widget, GdkEventKey *event, gpointer user_data);
+static gboolean on_popup_button_press(GtkWidget *widget, GdkEventButton *event, gpointer user_data);
 static void on_model_row_activated(GtkListBox *box, GtkListBoxRow *row, gpointer user_data);
+static void on_model_button_toggled(GtkToggleButton *button, gpointer user_data);
 static void model_selector_update_height(ModelSelector *sel);
-static void on_model_popover_show(GtkWidget *widget, gpointer user_data);
 static void on_model_selector_destroy(GtkWidget *widget, gpointer user_data);
 static void model_selector_add_model(ModelSelector *sel, const gchar *model_id);
-static void on_max_items_spin_changed(GtkSpinButton *spin, gpointer user_data);
+static gboolean model_selector_has_model(ModelSelector *sel, const gchar *model_id);
+static void on_model_close_button_clicked(GtkButton *btn, gpointer user_data);
+static gboolean on_model_button_press(GtkWidget *widget, GdkEventButton *event, gpointer user_data);
 
 static gboolean model_filter_func(GtkListBoxRow *row, gpointer user_data)
 {
@@ -1195,31 +1212,46 @@ static void on_model_search_changed(GtkEditable *editable, gpointer user_data)
 	gtk_list_box_invalidate_filter(GTK_LIST_BOX(sel->list_box));
 }
 
+static gboolean model_selector_has_model(ModelSelector *sel, const gchar *model_id)
+{
+	if (!sel || !model_id || !*model_id)
+		return FALSE;
+	return g_list_find_custom(sel->all_models, model_id, (GCompareFunc)g_strcmp0) != NULL;
+}
+
 static void model_selector_set_active_model(ModelSelector *sel, const gchar *model_id)
 {
 	if (!sel)
 		return;
 
-	if (model_id && *model_id)
-		model_selector_add_model(sel, model_id);
+	const gchar *target = model_id;
+	if (target && *target && !model_selector_has_model(sel, target))
+	{
+		target = sel->all_models ? (const gchar*)sel->all_models->data : NULL;
+	}
 
 	g_free(sel->selected_model);
-	sel->selected_model = (model_id && *model_id) ? g_strdup(model_id) : NULL;
+	sel->selected_model = (target && *target) ? g_strdup(target) : NULL;
 	gtk_label_set_text(GTK_LABEL(sel->label), sel->selected_model ? sel->selected_model : "Select Model...");
 
-	if (sel->selected_model && sel->list_box)
+	if (sel->list_box)
 	{
 		GList *children = gtk_container_get_children(GTK_CONTAINER(sel->list_box));
+		GtkListBoxRow *matched_row = NULL;
 		for (GList *l = children; l != NULL; l = l->next)
 		{
 			GtkListBoxRow *row = GTK_LIST_BOX_ROW(l->data);
 			const gchar *id = g_object_get_data(G_OBJECT(row), "model_id");
 			if (g_strcmp0(id, sel->selected_model) == 0)
 			{
-				gtk_list_box_select_row(GTK_LIST_BOX(sel->list_box), row);
+				matched_row = row;
 				break;
 			}
 		}
+		if (matched_row)
+			gtk_list_box_select_row(GTK_LIST_BOX(sel->list_box), matched_row);
+		else
+			gtk_list_box_unselect_all(GTK_LIST_BOX(sel->list_box));
 		g_list_free(children);
 	}
 }
@@ -1245,8 +1277,7 @@ static void on_model_row_activated(GtkListBox *box, GtkListBoxRow *row, gpointer
 	const gchar *model_id = g_object_get_data(G_OBJECT(row), "model_id");
 	if (model_id)
 		model_selector_set_active_model(sel, model_id);
-	if (sel->popover)
-		gtk_popover_popdown(GTK_POPOVER(sel->popover));
+	gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(sel->button), FALSE);
 }
 
 static void on_model_search_activated(GtkEntry *entry, gpointer user_data)
@@ -1266,17 +1297,21 @@ static void on_model_search_activated(GtkEntry *entry, gpointer user_data)
 	}
 	g_list_free(children);
 
-	if (first_visible)
+	GtkListBoxRow *target_row = gtk_list_box_get_selected_row(GTK_LIST_BOX(sel->list_box));
+	if (!target_row || !gtk_widget_get_child_visible(GTK_WIDGET(target_row)))
+		target_row = first_visible;
+
+	if (target_row)
 	{
-		const gchar *model_id = g_object_get_data(G_OBJECT(first_visible), "model_id");
+		const gchar *model_id = g_object_get_data(G_OBJECT(target_row), "model_id");
 		if (model_id)
 			model_selector_set_active_model(sel, model_id);
-		gtk_popover_popdown(GTK_POPOVER(sel->popover));
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(sel->button), FALSE);
 	}
 	else if (sel->filter_text && *sel->filter_text)
 	{
 		model_selector_set_active_model(sel, sel->filter_text);
-		gtk_popover_popdown(GTK_POPOVER(sel->popover));
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(sel->button), FALSE);
 	}
 }
 
@@ -1310,30 +1345,144 @@ static gboolean on_model_search_key_press(GtkWidget *widget, GdkEventKey *event,
 	}
 	else if (event->keyval == GDK_KEY_Escape)
 	{
-		gtk_popover_popdown(GTK_POPOVER(sel->popover));
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(sel->button), FALSE);
 		return TRUE;
 	}
 	return FALSE;
 }
 
+static gboolean on_model_list_box_key_press(GtkWidget *widget, GdkEventKey *event, gpointer user_data)
+{
+	(void)widget;
+	ModelSelector *sel = (ModelSelector*)user_data;
+	if (event->keyval == GDK_KEY_Escape)
+	{
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(sel->button), FALSE);
+		return TRUE;
+	}
+	else if (event->keyval == GDK_KEY_Up || event->keyval == GDK_KEY_KP_Up)
+	{
+		GtkListBoxRow *selected = gtk_list_box_get_selected_row(GTK_LIST_BOX(sel->list_box));
+		GList *children = gtk_container_get_children(GTK_CONTAINER(sel->list_box));
+		GtkListBoxRow *first_visible = NULL;
+		for (GList *l = children; l != NULL; l = l->next)
+		{
+			GtkListBoxRow *row = GTK_LIST_BOX_ROW(l->data);
+			if (gtk_widget_get_child_visible(GTK_WIDGET(row)))
+			{
+				first_visible = row;
+				break;
+			}
+		}
+		g_list_free(children);
+		if (selected == first_visible)
+		{
+			gtk_widget_grab_focus(sel->search_entry);
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+static gboolean on_model_button_press(GtkWidget *widget, GdkEventButton *event, gpointer user_data)
+{
+	(void)widget;
+	(void)event;
+	ModelSelector *sel = (ModelSelector*)user_data;
+	if (sel && sel->button && GTK_IS_TOGGLE_BUTTON(sel->button) &&
+	    gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(sel->button)))
+	{
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(sel->button), FALSE);
+		return TRUE;
+	}
+	return FALSE;
+}
+
+static void on_model_close_button_clicked(GtkButton *btn, gpointer user_data)
+{
+	(void)btn;
+	ModelSelector *sel = (ModelSelector*)user_data;
+	if (sel && sel->button && GTK_IS_TOGGLE_BUTTON(sel->button))
+	{
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(sel->button), FALSE);
+	}
+}
+
+static gboolean on_popup_button_press(GtkWidget *widget, GdkEventButton *event, gpointer user_data)
+{
+	ModelSelector *sel = (ModelSelector*)user_data;
+	GtkWidget *event_widget = gtk_get_event_widget((GdkEvent*)event);
+
+	gboolean inside = FALSE;
+	if (event_widget)
+	{
+		inside = (event_widget == widget || gtk_widget_is_ancestor(event_widget, widget));
+	}
+	else if (event->window == gtk_widget_get_window(widget))
+	{
+		GtkAllocation alloc;
+		gtk_widget_get_allocation(widget, &alloc);
+		inside = (event->x >= 0 && event->x < alloc.width && event->y >= 0 && event->y < alloc.height);
+	}
+
+	if (!inside)
+	{
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(sel->button), FALSE);
+		return TRUE;
+	}
+	return FALSE;
+}
+
+static gboolean on_popup_key_press(GtkWidget *widget, GdkEventKey *event, gpointer user_data)
+{
+	(void)widget;
+	ModelSelector *sel = (ModelSelector*)user_data;
+	if (event->keyval == GDK_KEY_Escape)
+	{
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(sel->button), FALSE);
+		return TRUE;
+	}
+	return FALSE;
+}
+
+static gboolean on_popup_grab_broken(GtkWidget *widget, GdkEventGrabBroken *event, gpointer user_data)
+{
+	(void)widget;
+	(void)event;
+	ModelSelector *sel = (ModelSelector*)user_data;
+	if (!sel || !sel->button || !GTK_IS_TOGGLE_BUTTON(sel->button))
+		return TRUE;
+	if (gtk_widget_in_destruction(sel->button))
+		return TRUE;
+	if (sel->popup && gtk_widget_in_destruction(sel->popup))
+		return TRUE;
+	if (gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(sel->button)))
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(sel->button), FALSE);
+	return TRUE;
+}
+
 static void model_selector_update_height(ModelSelector *sel)
 {
-	gint editor_height = 0;
-	if (geany_data && geany_data->main_widgets && geany_data->main_widgets->notebook)
-	{
-		editor_height = gtk_widget_get_allocated_height(geany_data->main_widgets->notebook);
-	}
-	if (editor_height <= 0 && geany_data && geany_data->main_widgets && geany_data->main_widgets->window)
-	{
-		editor_height = gtk_widget_get_allocated_height(geany_data->main_widgets->window) * 2 / 3;
-	}
-	if (editor_height <= 0)
-		editor_height = 500;
+	if (!sel || !sel->scrolled_window)
+		return;
 
-	gint max_items = (model_dropdown_max_items >= 20) ? model_dropdown_max_items : 50;
+	gint geany_win_height = 0;
+	if (geany_data && geany_data->main_widgets && geany_data->main_widgets->window)
+	{
+		geany_win_height = gtk_widget_get_allocated_height(geany_data->main_widgets->window);
+	}
+	if (geany_win_height <= 0 && geany_data && geany_data->main_widgets && geany_data->main_widgets->notebook)
+	{
+		geany_win_height = gtk_widget_get_allocated_height(geany_data->main_widgets->notebook) + 150;
+	}
+	if (geany_win_height <= 0)
+		geany_win_height = 600;
+
+	gint max_items = (model_dropdown_max_items >= 8) ? model_dropdown_max_items : 25;
 	gint items_height = max_items * 26;
 
-	gint max_height = MAX(editor_height, items_height);
+	/* Height is the MIN of max_items height or the height of the window of Geany */
+	gint max_height = MIN(items_height, geany_win_height);
 
 	GdkDisplay *disp = gdk_display_get_default();
 	if (disp)
@@ -1345,39 +1494,199 @@ static void model_selector_update_height(ModelSelector *sel)
 		{
 			GdkRectangle workarea;
 			gdk_monitor_get_workarea(mon, &workarea);
-			if (workarea.height > 200 && max_height > workarea.height - 120)
-				max_height = workarea.height - 120;
+			if (workarea.height > 200 && max_height > workarea.height - 200)
+				max_height = workarea.height - 200;
 		}
 	}
 
-	DBG_FMT_LOG("model_selector_update_height: editor_height=%d, items_height=%d (items=%d), max_height=%d",
-				editor_height, items_height, max_items, max_height);
+	DBG_FMT_LOG("model_selector_update_height: geany_win_height=%d, items_height=%d (items=%d), max_height=%d",
+				geany_win_height, items_height, max_items, max_height);
 
 	gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(sel->scrolled_window), max_height);
 }
 
-static void on_model_popover_show(GtkWidget *widget, gpointer user_data)
+static void on_model_button_toggled(GtkToggleButton *button, gpointer user_data)
 {
-	(void)widget;
 	ModelSelector *sel = (ModelSelector*)user_data;
-	model_selector_update_height(sel);
-	gtk_entry_set_text(GTK_ENTRY(sel->search_entry), "");
-	gtk_widget_grab_focus(sel->search_entry);
+	if (!sel || !sel->popup)
+		return;
 
-	if (sel->selected_model && *sel->selected_model)
+	gboolean active = gtk_toggle_button_get_active(button);
+	if (active)
 	{
-		GList *children = gtk_container_get_children(GTK_CONTAINER(sel->list_box));
-		for (GList *l = children; l != NULL; l = l->next)
+		GtkWidget *toplevel = gtk_widget_get_toplevel(GTK_WIDGET(button));
+		if (GTK_IS_WINDOW(toplevel))
 		{
-			GtkListBoxRow *row = GTK_LIST_BOX_ROW(l->data);
-			const gchar *id = g_object_get_data(G_OBJECT(row), "model_id");
-			if (g_strcmp0(id, sel->selected_model) == 0)
+			gtk_window_set_transient_for(GTK_WINDOW(sel->popup), GTK_WINDOW(toplevel));
+			gtk_window_set_destroy_with_parent(GTK_WINDOW(sel->popup), FALSE);
+		}
+
+		GtkAllocation btn_alloc;
+		gtk_widget_get_allocation(GTK_WIDGET(button), &btn_alloc);
+
+		gint root_x = 0, root_y = 0;
+		GdkWindow *gw = gtk_widget_get_window(GTK_WIDGET(button));
+		if (gw)
+			gdk_window_get_root_coords(gw, btn_alloc.x, btn_alloc.y, &root_x, &root_y);
+		else
+		{
+			gint origin_x = 0, origin_y = 0;
+			if (gw)
+				gdk_window_get_origin(gw, &origin_x, &origin_y);
+			root_x = origin_x + btn_alloc.x;
+			root_y = origin_y + btn_alloc.y;
+		}
+
+		/* Calculate available vertical space in Geany main window */
+		GtkWidget *geany_win = (geany_data && geany_data->main_widgets) ? geany_data->main_widgets->window : NULL;
+		gint space_below = -1;
+		gint space_above = -1;
+
+		if (geany_win && GTK_IS_WIDGET(geany_win))
+		{
+			gint geany_h = gtk_widget_get_allocated_height(geany_win);
+			gint dialog_h = gtk_widget_get_allocated_height(toplevel);
+			if (geany_h <= 0) geany_h = 600;
+			if (dialog_h <= 0) dialog_h = 450;
+
+			GdkWindow *gw_geany = gtk_widget_get_window(geany_win);
+			gboolean got_x11 = FALSE;
+
+			if (gw_geany && gw)
 			{
-				gtk_list_box_select_row(GTK_LIST_BOX(sel->list_box), row);
-				break;
+				gint gy = 0, by = 0;
+				gdk_window_get_root_coords(gw_geany, 0, 0, NULL, &gy);
+				gdk_window_get_root_coords(gw, 0, btn_alloc.y + btn_alloc.height, NULL, &by);
+				if (by > gy && (gy > 0 || by > btn_alloc.y + btn_alloc.height + 10))
+				{
+					space_below = (gy + geany_h) - by;
+					space_above = (by - btn_alloc.height) - gy;
+					got_x11 = TRUE;
+				}
+			}
+
+			if (!got_x11)
+			{
+				/* Wayland: dialog is centered on Geany main window */
+				gint dialog_y = (geany_h > dialog_h) ? (geany_h - dialog_h) / 2 : 0;
+				gint btn_bottom = dialog_y + btn_alloc.y + btn_alloc.height;
+				gint btn_top = dialog_y + btn_alloc.y;
+				space_below = geany_h - btn_bottom;
+				space_above = btn_top;
 			}
 		}
-		g_list_free(children);
+
+		/* Determine base max_height: MIN(items_height, geany_win_height) */
+		gint geany_win_height = 0;
+		if (geany_win && GTK_IS_WIDGET(geany_win))
+			geany_win_height = gtk_widget_get_allocated_height(geany_win);
+		if (geany_win_height <= 0)
+			geany_win_height = 600;
+
+		gint max_items = (model_dropdown_max_items >= 8) ? model_dropdown_max_items : 25;
+		gint items_height = max_items * 26;
+		gint base_max_height = MIN(items_height, geany_win_height);
+
+		/* Extra chrome: search entry (~34px) + margins (12px) + frame/spacing (8px) = 54px */
+		gint extra_chrome = 54;
+		gboolean flip_up = FALSE;
+		gint allowed_scrolled_height = base_max_height;
+
+		if (space_below > 0)
+		{
+			gint max_below = space_below - extra_chrome - 8;
+			if (max_below < 100 && space_above > space_below)
+			{
+				/* Not enough room below; flip upwards above the button */
+				flip_up = TRUE;
+				gint max_above = space_above - extra_chrome - 8;
+				allowed_scrolled_height = MIN(base_max_height, max_above);
+			}
+			else
+			{
+				/* Ensure the bottom of the dropdown doesn't go below the bottom of Geany window */
+				allowed_scrolled_height = MIN(base_max_height, max_below);
+			}
+		}
+
+		if (allowed_scrolled_height < 80)
+			allowed_scrolled_height = 80;
+
+		gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(sel->scrolled_window),
+		                                           allowed_scrolled_height);
+
+		gint w = MAX(btn_alloc.width, 360);
+		gtk_widget_set_size_request(sel->pop_box, w, -1);
+
+		gtk_image_set_from_icon_name(GTK_IMAGE(sel->arrow),
+			"pan-up-symbolic", GTK_ICON_SIZE_BUTTON);
+
+		gtk_entry_set_text(GTK_ENTRY(sel->search_entry), "");
+
+		GtkRequisition req;
+		gtk_widget_get_preferred_size(sel->pop_box, NULL, &req);
+		gint pop_height = req.height;
+
+		gint x = root_x;
+		gint y = flip_up ? (root_y - pop_height) : (root_y + btn_alloc.height);
+
+		GdkDisplay *disp = gtk_widget_get_display(GTK_WIDGET(button));
+		GdkMonitor *mon = gw ? gdk_display_get_monitor_at_window(disp, gw) : gdk_display_get_primary_monitor(disp);
+		if (!mon && gdk_display_get_n_monitors(disp) > 0)
+			mon = gdk_display_get_monitor(disp, 0);
+
+		if (mon)
+		{
+			GdkRectangle workarea;
+			gdk_monitor_get_workarea(mon, &workarea);
+			/* Keep within vertical workarea */
+			if (!flip_up && y + pop_height > workarea.y + workarea.height &&
+			    (root_y - pop_height) >= workarea.y)
+			{
+				y = root_y - pop_height;
+			}
+			/* Keep within horizontal bounds */
+			if (x + w > workarea.x + workarea.width)
+				x = workarea.x + workarea.width - w;
+			if (x < workarea.x)
+				x = workarea.x;
+		}
+
+		gtk_window_move(GTK_WINDOW(sel->popup), x, y);
+		gtk_widget_show_all(sel->popup);
+		gtk_grab_add(sel->popup);
+
+		if (sel->selected_model && *sel->selected_model && sel->list_box)
+		{
+			GList *children = gtk_container_get_children(GTK_CONTAINER(sel->list_box));
+			for (GList *l = children; l != NULL; l = l->next)
+			{
+				GtkListBoxRow *row = GTK_LIST_BOX_ROW(l->data);
+				const gchar *id = g_object_get_data(G_OBJECT(row), "model_id");
+				if (g_strcmp0(id, sel->selected_model) == 0)
+				{
+					gtk_list_box_select_row(GTK_LIST_BOX(sel->list_box), row);
+					GtkAdjustment *vadj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(sel->scrolled_window));
+					if (vadj)
+					{
+						GtkAllocation row_alloc;
+						gtk_widget_get_allocation(GTK_WIDGET(row), &row_alloc);
+						gtk_adjustment_clamp_page(vadj, row_alloc.y, row_alloc.y + row_alloc.height);
+					}
+					break;
+				}
+			}
+			g_list_free(children);
+		}
+
+		gtk_widget_grab_focus(sel->search_entry);
+	}
+	else
+	{
+		gtk_grab_remove(sel->popup);
+		gtk_widget_hide(sel->popup);
+		gtk_image_set_from_icon_name(GTK_IMAGE(sel->arrow),
+			"pan-down-symbolic", GTK_ICON_SIZE_BUTTON);
 	}
 }
 
@@ -1387,8 +1696,24 @@ static void on_model_selector_destroy(GtkWidget *widget, gpointer user_data)
 	ModelSelector *sel = (ModelSelector*)user_data;
 	if (sel)
 	{
+		if (config_widgets.model_selector == sel)
+			config_widgets.model_selector = NULL;
+
+		if (sel->popup)
+		{
+			GtkWidget *popup = sel->popup;
+			sel->popup = NULL;
+			if (GTK_IS_WIDGET(popup))
+			{
+				if (gtk_widget_has_grab(popup))
+					gtk_grab_remove(popup);
+				gtk_widget_destroy(popup);
+			}
+		}
 		g_free(sel->filter_text);
+		sel->filter_text = NULL;
 		g_free(sel->selected_model);
+		sel->selected_model = NULL;
 		if (sel->all_models)
 		{
 			g_list_free_full(sel->all_models, g_free);
@@ -1396,14 +1721,15 @@ static void on_model_selector_destroy(GtkWidget *widget, gpointer user_data)
 		}
 		g_free(sel);
 	}
-	if (config_widgets.model_selector == sel)
-		config_widgets.model_selector = NULL;
 }
 
 static void model_selector_clear(ModelSelector *sel)
 {
 	if (!sel)
 		return;
+
+	if (sel->button && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(sel->button)))
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(sel->button), FALSE);
 
 	GList *children = gtk_container_get_children(GTK_CONTAINER(sel->list_box));
 	for (GList *l = children; l != NULL; l = l->next)
@@ -1450,33 +1776,51 @@ static ModelSelector *model_selector_new(void)
 {
 	ModelSelector *sel = g_new0(ModelSelector, 1);
 
-	sel->button = gtk_menu_button_new();
-	gtk_widget_set_size_request(sel->button, 250, -1);
+	sel->button = gtk_toggle_button_new();
+	gtk_widget_set_size_request(sel->button, 250, 32);
 	gtk_widget_set_hexpand(sel->button, TRUE);
+	gtk_widget_set_halign(sel->button, GTK_ALIGN_FILL);
 
 	GtkWidget *btn_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
 	sel->label = gtk_label_new("Select Model...");
 	gtk_label_set_xalign(GTK_LABEL(sel->label), 0.0);
-	GtkWidget *arrow = gtk_image_new_from_icon_name("pan-down-symbolic", GTK_ICON_SIZE_BUTTON);
+	sel->arrow = gtk_image_new_from_icon_name("pan-down-symbolic", GTK_ICON_SIZE_BUTTON);
 
 	gtk_box_pack_start(GTK_BOX(btn_box), sel->label, TRUE, TRUE, 0);
-	gtk_box_pack_end(GTK_BOX(btn_box), arrow, FALSE, FALSE, 0);
+	gtk_box_pack_end(GTK_BOX(btn_box), sel->arrow, FALSE, FALSE, 0);
 	gtk_container_add(GTK_CONTAINER(sel->button), btn_box);
 
-	sel->popover = gtk_popover_new(sel->button);
-	gtk_popover_set_position(GTK_POPOVER(sel->popover), GTK_POS_BOTTOM);
-	gtk_menu_button_set_popover(GTK_MENU_BUTTON(sel->button), sel->popover);
+	sel->popup = gtk_window_new(GTK_WINDOW_POPUP);
+	gtk_window_set_type_hint(GTK_WINDOW(sel->popup), GDK_WINDOW_TYPE_HINT_COMBO);
+	gtk_window_set_resizable(GTK_WINDOW(sel->popup), FALSE);
+	g_signal_connect(sel->popup, "destroy", G_CALLBACK(gtk_widget_destroyed), &sel->popup);
 
-	GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
-	gtk_widget_set_margin_start(vbox, 6);
-	gtk_widget_set_margin_end(vbox, 6);
-	gtk_widget_set_margin_top(vbox, 6);
-	gtk_widget_set_margin_bottom(vbox, 6);
-	gtk_widget_set_size_request(vbox, 320, -1);
+	GtkWidget *frame = gtk_frame_new(NULL);
+	gtk_frame_set_shadow_type(GTK_FRAME(frame), GTK_SHADOW_ETCHED_IN);
+	gtk_container_add(GTK_CONTAINER(sel->popup), frame);
+
+	sel->pop_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+	gtk_widget_set_margin_start(sel->pop_box, 6);
+	gtk_widget_set_margin_end(sel->pop_box, 6);
+	gtk_widget_set_margin_top(sel->pop_box, 6);
+	gtk_widget_set_margin_bottom(sel->pop_box, 6);
+	gtk_widget_set_size_request(sel->pop_box, 360, -1);
+	gtk_container_add(GTK_CONTAINER(frame), sel->pop_box);
+
+	GtkWidget *filter_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+	gtk_widget_set_hexpand(filter_box, TRUE);
 
 	sel->search_entry = gtk_search_entry_new();
 	gtk_entry_set_placeholder_text(GTK_ENTRY(sel->search_entry), "Filter models (e.g. 5.6)...");
-	gtk_box_pack_start(GTK_BOX(vbox), sel->search_entry, FALSE, FALSE, 0);
+	gtk_widget_set_hexpand(sel->search_entry, TRUE);
+	gtk_box_pack_start(GTK_BOX(filter_box), sel->search_entry, TRUE, TRUE, 0);
+
+	sel->close_button = gtk_button_new_from_icon_name("window-close-symbolic", GTK_ICON_SIZE_BUTTON);
+	gtk_button_set_relief(GTK_BUTTON(sel->close_button), GTK_RELIEF_NONE);
+	gtk_widget_set_tooltip_text(sel->close_button, "Close dropdown");
+	gtk_box_pack_start(GTK_BOX(filter_box), sel->close_button, FALSE, FALSE, 0);
+
+	gtk_box_pack_start(GTK_BOX(sel->pop_box), filter_box, FALSE, FALSE, 0);
 
 	sel->scrolled_window = gtk_scrolled_window_new(NULL, NULL);
 	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(sel->scrolled_window),
@@ -1490,14 +1834,38 @@ static ModelSelector *model_selector_new(void)
 	gtk_list_box_set_filter_func(GTK_LIST_BOX(sel->list_box), model_filter_func, sel, NULL);
 
 	gtk_container_add(GTK_CONTAINER(sel->scrolled_window), sel->list_box);
-	gtk_box_pack_start(GTK_BOX(vbox), sel->scrolled_window, TRUE, TRUE, 0);
-	gtk_container_add(GTK_CONTAINER(sel->popover), vbox);
+	gtk_box_pack_start(GTK_BOX(sel->pop_box), sel->scrolled_window, TRUE, TRUE, 0);
 
+	/* Prevent header button label from looking grayed out / dimmed when popup has focus */
+	GtkCssProvider *css_prov = gtk_css_provider_new();
+	gtk_css_provider_load_from_data(css_prov,
+		"button.model-selector-btn:backdrop, "
+		"button.model-selector-btn:checked:backdrop, "
+		"button.model-selector-btn label:backdrop { "
+		"  color: inherit; "
+		"  opacity: 1.0; "
+		"}", -1, NULL);
+	gtk_style_context_add_class(gtk_widget_get_style_context(sel->button), "model-selector-btn");
+	gtk_style_context_add_provider(gtk_widget_get_style_context(sel->button),
+		GTK_STYLE_PROVIDER(css_prov), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+	g_object_unref(css_prov);
+
+	gtk_widget_show_all(sel->button);
+	model_selector_update_height(sel);
+
+	gtk_widget_add_events(sel->popup, GDK_BUTTON_PRESS_MASK);
+	g_signal_connect(sel->popup, "button-press-event", G_CALLBACK(on_popup_button_press), sel);
+	g_signal_connect(sel->popup, "key-press-event", G_CALLBACK(on_popup_key_press), sel);
+	g_signal_connect(sel->popup, "grab-broken-event", G_CALLBACK(on_popup_grab_broken), sel);
+
+	g_signal_connect(sel->button, "button-press-event", G_CALLBACK(on_model_button_press), sel);
+	g_signal_connect(sel->button, "toggled", G_CALLBACK(on_model_button_toggled), sel);
+	g_signal_connect(sel->close_button, "clicked", G_CALLBACK(on_model_close_button_clicked), sel);
 	g_signal_connect(sel->search_entry, "changed", G_CALLBACK(on_model_search_changed), sel);
 	g_signal_connect(sel->search_entry, "activate", G_CALLBACK(on_model_search_activated), sel);
 	g_signal_connect(sel->search_entry, "key-press-event", G_CALLBACK(on_model_search_key_press), sel);
 	g_signal_connect(sel->list_box, "row-activated", G_CALLBACK(on_model_row_activated), sel);
-	g_signal_connect(sel->popover, "show", G_CALLBACK(on_model_popover_show), sel);
+	g_signal_connect(sel->list_box, "key-press-event", G_CALLBACK(on_model_list_box_key_press), sel);
 	g_signal_connect(sel->button, "destroy", G_CALLBACK(on_model_selector_destroy), sel);
 
 	return sel;
@@ -1505,9 +1873,9 @@ static ModelSelector *model_selector_new(void)
 
 static void update_check_result_cb(GObject *session, GAsyncResult *result, gpointer user_data)
 {
-	/* Don't process if plugin is being cleaned up */
-	if (plugin_is_cleaning_up) {
-		DBG_STR_LOG("update_check_result_cb: skipping (cleanup in progress)");
+	/* Don't process if plugin is being cleaned up or config dialog was closed */
+	if (plugin_is_cleaning_up || !config_widgets.status_icon || !GTK_IS_WIDGET(config_widgets.status_icon)) {
+		DBG_STR_LOG("update_check_result_cb: skipping (cleanup in progress or dialog closed)");
 		return;
 	}
 
@@ -1546,6 +1914,9 @@ static void update_check_result_cb(GObject *session, GAsyncResult *result, gpoin
 			if (models_arr && config_widgets.model_selector)
 			{
 				GList *models = NULL;
+				const gchar *cur = model_selector_get_active_model(config_widgets.model_selector);
+				gchar *saved_target = (cur && *cur) ? g_strdup(cur) : NULL;
+
 				model_selector_clear(config_widgets.model_selector);
 
 				for (guint i = 0; i < json_array_get_length(models_arr); i++)
@@ -1579,10 +1950,13 @@ static void update_check_result_cb(GObject *session, GAsyncResult *result, gpoin
 				if (provider)
 					save_models(provider, models);
 
-				if (selected_model && *selected_model)
-					model_selector_set_active_model(config_widgets.model_selector, selected_model);
+				if (saved_target && model_selector_has_model(config_widgets.model_selector, saved_target))
+					model_selector_set_active_model(config_widgets.model_selector, saved_target);
 				else if (models)
 					model_selector_set_active_model(config_widgets.model_selector, (const gchar*)models->data);
+
+				g_free(saved_target);
+				model_selector_update_height(config_widgets.model_selector);
 
 				g_list_free(models);
 			}
@@ -1686,15 +2060,34 @@ static void on_provider_changed(GtkComboBox *widget, gpointer user_data)
 	gtk_widget_hide(config_widgets.status_icon);
 
 	GKeyFile *config = g_key_file_new();
-	g_key_file_load_from_file(config, config_file, G_KEY_FILE_NONE, NULL);
+	if (config_file)
+		g_key_file_load_from_file(config, config_file, G_KEY_FILE_NONE, NULL);
 	gchar *key_name = g_strdup_printf("models_%s", provider);
 	gchar *models_str = g_key_file_get_string(config, "general", key_name, NULL);
 	g_free(key_name);
+
+	/* Check for per-provider saved model */
+	gchar *sel_key = g_strdup_printf("selected_model_%s", provider);
+	gchar *prov_saved_model = g_key_file_get_string(config, "general", sel_key, NULL);
+	g_free(sel_key);
+
+	/* If no per-provider saved model, but provider is the currently active ai_provider, use selected_model */
+	if ((!prov_saved_model || !*prov_saved_model) && g_strcmp0(provider, ai_provider) == 0 && selected_model && *selected_model)
+	{
+		g_free(prov_saved_model);
+		prov_saved_model = g_strdup(selected_model);
+	}
+	DBG_FMT_LOG("on_provider_changed: provider=%s, config_file=%s, models_str=%s, prov_saved_model=%s",
+				provider, config_file ? config_file : "(null)",
+				models_str ? models_str : "(null)",
+				prov_saved_model ? prov_saved_model : "(null)");
 	g_key_file_free(config);
 
-	/* Provide default models if none saved yet */
-	if (!models_str)
+	/* Provide default models if none saved yet or empty */
+	if (!models_str || !*models_str)
 	{
+		g_free(models_str);
+		models_str = NULL;
 		if (g_strcmp0(provider, "Google Gemini") == 0)
 			models_str = g_strdup("gemini-2.0-flash,gemini-1.5-pro,gemini-1.5-flash");
 		else if (g_strcmp0(provider, "OpenAI") == 0)
@@ -1703,6 +2096,8 @@ static void on_provider_changed(GtkComboBox *widget, gpointer user_data)
 			models_str = g_strdup("claude-3-7-sonnet-20250219,claude-3-5-sonnet-20241022,claude-3-5-haiku-20241022");
 		else if (g_strcmp0(provider, "Kimi") == 0)
 			models_str = g_strdup("moonshot-v1-8k,moonshot-v1-32k,moonshot-v1-128k,kimi-latest");
+		else if (g_strcmp0(provider, "OpenAI-compatible") == 0)
+			models_str = g_strdup("llama3.2,mistral,deepseek-r1");
 	}
 
 	if (config_widgets.model_selector)
@@ -1719,31 +2114,42 @@ static void on_provider_changed(GtkComboBox *widget, gpointer user_data)
 			g_strfreev(models);
 		}
 
-		if (selected_model && *selected_model)
-			model_selector_set_active_model(config_widgets.model_selector, selected_model);
+		if (prov_saved_model && *prov_saved_model)
+		{
+			if (!model_selector_has_model(config_widgets.model_selector, prov_saved_model))
+				model_selector_add_model(config_widgets.model_selector, prov_saved_model);
+			model_selector_set_active_model(config_widgets.model_selector, prov_saved_model);
+		}
 		else if (config_widgets.model_selector->all_models)
+		{
 			model_selector_set_active_model(config_widgets.model_selector, (const gchar*)config_widgets.model_selector->all_models->data);
-	}
-	g_free(models_str);
-}
+		}
 
-static void on_max_items_spin_changed(GtkSpinButton *spin, gpointer user_data)
-{
-	(void)user_data;
-	gint val = gtk_spin_button_get_value_as_int(spin);
-	if (val >= 20)
-	{
-		model_dropdown_max_items = val;
-		if (config_widgets.model_selector)
-			model_selector_update_height(config_widgets.model_selector);
+		model_selector_update_height(config_widgets.model_selector);
 	}
+	g_free(prov_saved_model);
+	g_free(models_str);
+	g_free((gpointer)provider);
 }
 
 static void on_configure_response(GtkDialog *dialog, gint response_id, gpointer user_data)
 {
 	(void)dialog;
 	(void)user_data;
+
+	/* Always close model dropdown if active before closing or processing dialog */
+	if (config_widgets.model_selector &&
+	    config_widgets.model_selector->button &&
+	    GTK_IS_TOGGLE_BUTTON(config_widgets.model_selector->button) &&
+	    gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(config_widgets.model_selector->button)))
+	{
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(config_widgets.model_selector->button), FALSE);
+	}
+
 	if (response_id != GTK_RESPONSE_APPLY && response_id != GTK_RESPONSE_OK)
+		return;
+
+	if (!config_file)
 		return;
 
 	GKeyFile *config = g_key_file_new();
@@ -1757,10 +2163,8 @@ static void on_configure_response(GtkDialog *dialog, gint response_id, gpointer 
 	const gint timeout = gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(config_widgets.timeout_spin));
 	const gboolean new_show_in_editor = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(config_widgets.show_in_editor_check));
 
-	gint max_items = gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(config_widgets.max_items_spin));
-	if (max_items < 20)
-		max_items = 20;
-	model_dropdown_max_items = max_items;
+	if (model_dropdown_max_items < 8)
+		model_dropdown_max_items = 8;
 
 	/* Get theme selection */
 	gint theme_index = gtk_combo_box_get_active(GTK_COMBO_BOX(config_widgets.theme_combo));
@@ -1795,9 +2199,38 @@ static void on_configure_response(GtkDialog *dialog, gint response_id, gpointer 
 	}
 
 	if (model && *model)
+	{
 		g_key_file_set_string(config, "general", "selected_model", model);
+		if (provider && *provider)
+		{
+			gchar *sel_key = g_strdup_printf("selected_model_%s", provider);
+			g_key_file_set_string(config, "general", sel_key, model);
+			g_free(sel_key);
+		}
+	}
 	else
+	{
 		g_key_file_remove_key(config, "general", "selected_model", NULL);
+		if (provider && *provider)
+		{
+			gchar *sel_key = g_strdup_printf("selected_model_%s", provider);
+			g_key_file_remove_key(config, "general", sel_key, NULL);
+			g_free(sel_key);
+		}
+	}
+
+	if (provider && *provider && config_widgets.model_selector && config_widgets.model_selector->all_models)
+	{
+		GString *models_str = g_string_new("");
+		for (GList *l = config_widgets.model_selector->all_models; l != NULL; l = l->next)
+		{
+			g_string_append_printf(models_str, "%s,", (gchar*)l->data);
+		}
+		gchar *models_key = g_strdup_printf("models_%s", provider);
+		g_key_file_set_string(config, "general", models_key, models_str->str);
+		g_free(models_key);
+		g_string_free(models_str, TRUE);
+	}
 
 	gchar *dir = g_path_get_dirname(config_file);
 	g_mkdir_with_parents(dir, 0755);
@@ -1867,6 +2300,13 @@ static void init_configuration(void)
 
 	g_free(selected_model);
 	selected_model = g_key_file_get_string(config, "general", "selected_model", NULL);
+	if ((!selected_model || !*selected_model) && ai_provider && *ai_provider)
+	{
+		g_free(selected_model);
+		gchar *sel_key = g_strdup_printf("selected_model_%s", ai_provider);
+		selected_model = g_key_file_get_string(config, "general", sel_key, NULL);
+		g_free(sel_key);
+	}
 	if (selected_model == NULL) selected_model = g_strdup("");
 
 	g_free(css_theme);
@@ -1890,12 +2330,12 @@ static void init_configuration(void)
 
 	model_dropdown_max_items = g_key_file_get_integer(config, "general", "model_dropdown_max_items", &error);
 	if (error) {
-		model_dropdown_max_items = 50;
+		model_dropdown_max_items = 25;
 		g_error_free(error);
 		error = NULL;
 	}
-	if (model_dropdown_max_items < 20)
-		model_dropdown_max_items = 20;
+	if (model_dropdown_max_items < 8)
+		model_dropdown_max_items = 8;
 
 	show_in_editor = g_key_file_get_boolean(config, "general", "show_in_editor", &error);
 	if (error) {
@@ -1931,8 +2371,33 @@ static void reparent_chat_panel(void)
 	}
 }
 
+static void on_configure_dialog_unmap(GtkWidget *widget, gpointer user_data)
+{
+	(void)widget;
+	(void)user_data;
+	if (config_widgets.model_selector &&
+	    config_widgets.model_selector->button &&
+	    GTK_IS_TOGGLE_BUTTON(config_widgets.model_selector->button) &&
+	    gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(config_widgets.model_selector->button)))
+	{
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(config_widgets.model_selector->button), FALSE);
+	}
+}
+
+static void on_configure_vbox_destroy(GtkWidget *widget, gpointer user_data)
+{
+	(void)widget;
+	(void)user_data;
+	memset(&config_widgets, 0, sizeof(config_widgets));
+}
+
 GtkWidget *plugin_configure(GtkDialog *dialog)
 {
+	if (config_file == NULL && geany_data && geany_data->app && geany_data->app->configdir)
+	{
+		init_configuration();
+	}
+
 	GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
 	GtkWidget *provider_label = gtk_label_new("AI Model Provider:");
 	config_widgets.provider_combo = gtk_combo_box_text_new();
@@ -1946,10 +2411,6 @@ GtkWidget *plugin_configure(GtkDialog *dialog)
 	GtkWidget *model_label = gtk_label_new("Model:");
 	config_widgets.model_selector = model_selector_new();
 
-	GtkWidget *max_items_label = gtk_label_new("Model Dropdown Max Items (min 20):");
-	config_widgets.max_items_spin = gtk_spin_button_new_with_range(20, 500, 1);
-	gtk_spin_button_set_value(GTK_SPIN_BUTTON(config_widgets.max_items_spin), model_dropdown_max_items);
-	g_signal_connect(config_widgets.max_items_spin, "value-changed", G_CALLBACK(on_max_items_spin_changed), NULL);
 
 	GtkWidget *timeout_label = gtk_label_new("Socket Timeout (seconds, 0 for none):");
 	config_widgets.timeout_spin = gtk_spin_button_new_with_range(0, 3600, 1);
@@ -1976,6 +2437,9 @@ GtkWidget *plugin_configure(GtkDialog *dialog)
 		gtk_combo_box_set_active(GTK_COMBO_BOX(config_widgets.provider_combo), 4);
 	else
 		gtk_combo_box_set_active(GTK_COMBO_BOX(config_widgets.provider_combo), 0);
+
+	/* Explicitly populate the models for the active provider */
+	on_provider_changed(GTK_COMBO_BOX(config_widgets.provider_combo), NULL);
 
 	gtk_entry_set_text(GTK_ENTRY(config_widgets.api_key_entry), api_key);
 	gtk_entry_set_text(GTK_ENTRY(config_widgets.openai_compatible_host_entry), openai_compatible_host);
@@ -2032,8 +2496,6 @@ GtkWidget *plugin_configure(GtkDialog *dialog)
 
 	gtk_box_pack_start(GTK_BOX(vbox), model_label, FALSE, FALSE, 0);
 	gtk_box_pack_start(GTK_BOX(vbox), model_selector_get_widget(config_widgets.model_selector), FALSE, FALSE, 0);
-	gtk_box_pack_start(GTK_BOX(vbox), max_items_label, FALSE, FALSE, 0);
-	gtk_box_pack_start(GTK_BOX(vbox), config_widgets.max_items_spin, FALSE, FALSE, 0);
 	gtk_box_pack_start(GTK_BOX(vbox), timeout_label, FALSE, FALSE, 0);
 	gtk_box_pack_start(GTK_BOX(vbox), config_widgets.timeout_spin, FALSE, FALSE, 0);
 	gtk_box_pack_start(GTK_BOX(vbox), config_widgets.show_in_editor_check, FALSE, FALSE, 0);
@@ -2045,6 +2507,8 @@ GtkWidget *plugin_configure(GtkDialog *dialog)
 	g_signal_connect(config_widgets.check_button, "clicked", G_CALLBACK(on_check_button_clicked), NULL);
 
 	g_signal_connect(dialog, "response", G_CALLBACK(on_configure_response), NULL);
+	g_signal_connect(dialog, "unmap", G_CALLBACK(on_configure_dialog_unmap), NULL);
+	g_signal_connect(vbox, "destroy", G_CALLBACK(on_configure_vbox_destroy), NULL);
 
 	gtk_widget_show_all(vbox);
 
