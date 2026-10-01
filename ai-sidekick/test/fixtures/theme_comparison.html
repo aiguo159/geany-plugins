@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset='utf-8'>
+    <meta name='viewport' content='width=device-width, initial-scale=1'>
+    <title>AI-Sidekick Theme Comparison</title>
+
+    <!-- Pico.css framework -->
+    <link rel='stylesheet' href='https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css'>
+
+    <!-- Highlight.js -->
+    <link rel='stylesheet' href='https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11/build/styles/atom-one-dark.min.css'>
+    <script src='https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11/build/highlight.min.js'></script>
+
+    <style>
+        .theme-container {
+            margin: 2rem 0;
+            padding: 1rem;
+            border: 2px solid #ccc;
+            border-radius: 8px;
+        }
+
+        .theme-container h2 {
+            margin-top: 0;
+            padding-bottom: 0.5rem;
+            border-bottom: 2px solid #333;
+        }
+
+        .demo-area {
+            background: #fff;
+            padding: 1rem;
+            min-height: 300px;
+        }
+
+        /* Base styles (always applied) */
+        article { margin-bottom: 1rem; }
+        article header {
+            margin-bottom: 0.5rem;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        article header small {
+            font-size: 0.8rem;
+        }
+        pre { position: relative; margin: 1rem 0; }
+        .copy-btn {
+            position: absolute;
+            top: 0.5rem;
+            right: 0.5rem;
+            padding: 0.25rem 0.5rem;
+            font-size: 0.75rem;
+            opacity: 0.7;
+        }
+        .message-content { word-wrap: break-word; }
+
+        /* Default Theme */
+        #theme-default article[data-role='user'] {
+            border-left: 4px solid var(--primary);
+            background: var(--card-background-color);
+            padding: 1rem;
+            border-radius: var(--border-radius);
+        }
+        #theme-default article[data-role='ai'] {
+            border-left: 4px solid var(--secondary);
+            background: var(--card-background-color);
+            padding: 1rem;
+            border-radius: var(--border-radius);
+        }
+
+        /* Light Theme */
+        #theme-light article[data-role='user'] {
+            background-color: #e3f2fd;
+            border-left: 4px solid #2196f3;
+            padding: 1rem;
+            border-radius: 0.25rem;
+        }
+        #theme-light article[data-role='ai'] {
+            background-color: #f5f5f5;
+            border-left: 4px solid #4caf50;
+            padding: 1rem;
+            border-radius: 0.25rem;
+        }
+        #theme-light article header strong {
+            color: #1976d2;
+        }
+
+        /* Dark Theme */
+        #theme-dark {
+            background-color: #1e1e1e;
+            color: #d4d4d4;
+        }
+        #theme-dark article[data-role='user'] {
+            background-color: #1a2332;
+            border-left: 4px solid #64b5f6;
+            padding: 1rem;
+            border-radius: 0.25rem;
+        }
+        #theme-dark article[data-role='ai'] {
+            background-color: #252525;
+            border-left: 4px solid #81c784;
+            padding: 1rem;
+            border-radius: 0.25rem;
+        }
+        #theme-dark article header {
+            color: #d4d4d4;
+        }
+        #theme-dark article header strong {
+            color: #90caf9;
+        }
+        #theme-dark .message-content {
+            color: #d4d4d4;
+        }
+    </style>
+</head>
+<body>
+    <main class="container">
+        <h1>AI-Sidekick Theme Comparison</h1>
+        <p>This page demonstrates the three built-in CSS themes for the AI-Sidekick plugin.</p>
+
+        <!-- Default Theme -->
+        <div class="theme-container">
+            <h2>Default Theme (Pico.css Auto)</h2>
+            <p>Uses Pico.css CSS variables with automatic dark mode support.</p>
+            <div id="theme-default" class="demo-area">
+                <article data-role='user'>
+                    <header>
+                        <strong>You</strong>
+                        <small>2:30 PM</small>
+                    </header>
+                    <div class='message-content'>
+                        Write a Python function to calculate Fibonacci numbers.
+                    </div>
+                </article>
+
+                <article data-role='ai'>
+                    <header>
+                        <strong>AI</strong>
+                        <small>2:30 PM</small>
+                    </header>
+                    <div class='message-content'>
+                        Here's a Python function using memoization:
+                        <pre><code class="language-python">def fibonacci(n, memo={}):
+    if n in memo:
+        return memo[n]
+    if n <= 1:
+        return n
+    memo[n] = fibonacci(n-1, memo) + fibonacci(n-2, memo)
+    return memo[n]
+
+# Example usage
+print(fibonacci(10))  # Output: 55</code></pre>
+                    </div>
+                </article>
+            </div>
+        </div>
+
+        <!-- Light Theme -->
+        <div class="theme-container">
+            <h2>Light Theme</h2>
+            <p>Blue for user messages, green for AI, optimized for daylight.</p>
+            <div id="theme-light" class="demo-area">
+                <article data-role='user'>
+                    <header>
+                        <strong>You</strong>
+                        <small>2:30 PM</small>
+                    </header>
+                    <div class='message-content'>
+                        Write a Python function to calculate Fibonacci numbers.
+                    </div>
+                </article>
+
+                <article data-role='ai'>
+                    <header>
+                        <strong>AI</strong>
+                        <small>2:30 PM</small>
+                    </header>
+                    <div class='message-content'>
+                        Here's a Python function using memoization:
+                        <pre><code class="language-python">def fibonacci(n, memo={}):
+    if n in memo:
+        return memo[n]
+    if n <= 1:
+        return n
+    memo[n] = fibonacci(n-1, memo) + fibonacci(n-2, memo)
+    return memo[n]
+
+# Example usage
+print(fibonacci(10))  # Output: 55</code></pre>
+                    </div>
+                </article>
+            </div>
+        </div>
+
+        <!-- Dark Theme -->
+        <div class="theme-container">
+            <h2>Dark Theme</h2>
+            <p>Light blue for user, green for AI, optimized for nighttime coding.</p>
+            <div id="theme-dark" class="demo-area">
+                <article data-role='user'>
+                    <header>
+                        <strong>You</strong>
+                        <small>2:30 PM</small>
+                    </header>
+                    <div class='message-content'>
+                        Write a Python function to calculate Fibonacci numbers.
+                    </div>
+                </article>
+
+                <article data-role='ai'>
+                    <header>
+                        <strong>AI</strong>
+                        <small>2:30 PM</small>
+                    </header>
+                    <div class='message-content'>
+                        Here's a Python function using memoization:
+                        <pre><code class="language-python">def fibonacci(n, memo={}):
+    if n in memo:
+        return memo[n]
+    if n <= 1:
+        return n
+    memo[n] = fibonacci(n-1, memo) + fibonacci(n-2, memo)
+    return memo[n]
+
+# Example usage
+print(fibonacci(10))  # Output: 55</code></pre>
+                    </div>
+                </article>
+            </div>
+        </div>
+
+        <!-- Instructions -->
+        <div class="theme-container" style="background: #f0f8ff;">
+            <h2>How to Use</h2>
+            <ol>
+                <li>Open Geany → Tools → Plugin Manager</li>
+                <li>Select "AI-Sidekick" and click "Preferences"</li>
+                <li>Choose a theme from the "CSS Theme" dropdown</li>
+                <li>Click OK to apply</li>
+            </ol>
+
+            <h3>Creating Custom Themes</h3>
+            <pre><code class="language-bash"># Create themes directory
+mkdir -p ~/.config/geany/plugins/ai-sidekick/themes
+
+# Copy base theme
+cp /opt/share/geany-plugins/ai-sidekick/theme-light.css \
+   ~/.config/geany/plugins/ai-sidekick/themes/theme-custom.css
+
+# Edit with Geany
+geany ~/.config/geany/plugins/ai-sidekick/themes/theme-custom.css
+
+# Select "Custom" in plugin preferences</code></pre>
+        </div>
+    </main>
+
+    <script>
+        // Apply syntax highlighting
+        hljs.highlightAll();
+    </script>
+</body>
+</html>

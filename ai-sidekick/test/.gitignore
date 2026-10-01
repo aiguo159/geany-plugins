@@ -1,0 +1,8 @@
+unit/test_markdown_features
+unit/test_mathjax
+integration/test_modular_split
+integration/test_improvements
+integration/test_provider_switch
+integration/test_cancel
+*.o
+*.lo

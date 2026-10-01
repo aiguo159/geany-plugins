@@ -1,0 +1,97 @@
+#include <stdio.h>
+#include <glib.h>
+#include <gmodule.h>
+#include <string.h>
+
+typedef gchar* (*MarkdownToHtmlFunc)(const gchar *);
+static MarkdownToHtmlFunc real_markdown_to_html = NULL;
+
+/* Use the actual markdown_to_html exported by ai_sidekick plugin */
+static gchar* professional_markdown_to_html(const gchar *markdown_text)
+{
+	if (!markdown_text || !*markdown_text)
+		return g_strdup("");
+
+	if (!real_markdown_to_html)
+	{
+		const char *paths[] = {
+			"../src/.libs/ai_sidekick.so",
+			"src/.libs/ai_sidekick.so",
+			"/opt/lib/geany/ai_sidekick.so",
+			NULL
+		};
+		GModule *mod = NULL;
+		for (int i = 0; paths[i] != NULL; i++)
+		{
+			mod = g_module_open(paths[i], G_MODULE_BIND_LOCAL);
+			if (mod)
+				break;
+		}
+		if (!mod)
+		{
+			fprintf(stderr, "Failed to load ai_sidekick.so: %s\n", g_module_error());
+			return g_strdup("");
+		}
+		if (!g_module_symbol(mod, "markdown_to_html", (gpointer *)&real_markdown_to_html))
+		{
+			fprintf(stderr, "Failed to resolve symbol markdown_to_html: %s\n", g_module_error());
+			return g_strdup("");
+		}
+	}
+
+	return real_markdown_to_html(markdown_text);
+}
+
+int main(void)
+{
+	printf("🚀 AI Sidekick: Advanced Markdown Features Test\n");
+	printf("===============================================\n\n");
+
+	/* Test 1: Basic formatting */
+	const char* test1 = "# Main Header\n\nThis is **bold** and *italic* text with `inline code`.";
+	gchar* result1 = professional_markdown_to_html(test1);
+	printf("✅ Test 1 - Basic Formatting:\n");
+	printf("Input:  %s\n", test1);
+	printf("Output: %s\n\n", result1);
+	g_assert(strstr(result1, "<h1") != NULL);
+	g_assert(strstr(result1, "<strong>bold</strong>") != NULL || strstr(result1, "<b>bold</b>") != NULL);
+	g_free(result1);
+
+	/* Test 2: Advanced tables */
+	const char* test2 =
+		"| Feature | Before | After |\n"
+		"| --- | --- | --- |\n"
+		"| Code Size | ~200 lines | ~25 lines |\n"
+		"| Performance | String manipulation | Native C parser |\n";
+	gchar* result2 = professional_markdown_to_html(test2);
+	printf("✅ Test 2 - Advanced Tables:\n");
+	printf("Input:\n%s\n", test2);
+	printf("Output:\n%s\n\n", result2);
+	g_assert(strstr(result2, "<table") != NULL);
+	g_free(result2);
+
+	/* Test 3: Complex document */
+	const char* test3 =
+		"# Complex Document\n\n"
+		"This tests multiple features combined:\n\n"
+		"1. Numbered lists\n"
+		"2. With **formatting**\n"
+		"3. And `code` elements\n\n"
+		"> Blockquotes should work properly too\n\n"
+		"```c\n"
+		"int main() {\n"
+		"    printf(\"Hello, World!\\n\");\n"
+		"    return 0;\n"
+		"}\n"
+		"```\n";
+	gchar* result3 = professional_markdown_to_html(test3);
+	printf("✅ Test 3 - Complex Document:\n");
+	printf("Output:\n%s\n\n", result3);
+	g_assert(strstr(result3, "<ol>") != NULL || strstr(result3, "<li>") != NULL);
+	g_assert(strstr(result3, "<blockquote>") != NULL);
+	g_assert(strstr(result3, "<pre><code>") != NULL);
+	g_free(result3);
+
+	printf("🎉 All markdown feature tests passed successfully!\n");
+	return 0;
+}

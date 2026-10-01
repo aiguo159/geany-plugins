@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>AI Sidekick Plugin - Complete Feature Test</title>
+    <meta charset="UTF-8">
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+            background-color: #f5f5f5;
+        }
+        .chat-container {
+            background: white;
+            border-radius: 8px;
+            padding: 20px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        .message {
+            margin: 15px 0;
+            padding: 15px;
+            border-radius: 8px;
+            border-left: 4px solid #007acc;
+            background: #f8f9fa;
+        }
+        .ai-message {
+            border-left-color: #28a745;
+            background: #f8fff9;
+        }
+        .user-message {
+            border-left-color: #6f42c1;
+            background: #faf8ff;
+        }
+        h1 { color: #2c3e50; border-bottom: 3px solid #3498db; padding-bottom: 10px; }
+        h2 { color: #34495e; border-bottom: 2px solid #95a5a6; padding-bottom: 8px; }
+        h3 { color: #7f8c8d; }
+        code {
+            background: #f4f4f4;
+            padding: 2px 6px;
+            border-radius: 3px;
+            font-family: 'Courier New', monospace;
+            color: #e74c3c;
+        }
+        pre {
+            background: #2d3748;
+            color: #e2e8f0;
+            padding: 15px;
+            border-radius: 5px;
+            overflow-x: auto;
+            border-left: 4px solid #4299e1;
+        }
+        pre code {
+            background: none;
+            color: inherit;
+            padding: 0;
+        }
+        ul, ol { margin: 10px 0; padding-left: 30px; }
+        li { margin: 5px 0; }
+        strong { color: #2c3e50; }
+        em { color: #8e44ad; }
+        .math-inline { color: #d35400; }
+        .math-display {
+            text-align: center;
+            margin: 20px 0;
+            padding: 15px;
+            background: #fff9e6;
+            border-radius: 5px;
+            border: 1px solid #f39c12;
+        }
+        .feature-summary {
+            background: #e8f5e8;
+            padding: 20px;
+            margin: 20px 0;
+            border-radius: 8px;
+            border: 1px solid #4caf50;
+        }
+        .test-section {
+            margin: 30px 0;
+            padding: 20px;
+            background: #f8f9fa;
+            border-radius: 8px;
+            border: 1px solid #dee2e6;
+        }
+    </style>
+    <script src="https://polyfill.io/v3/polyfill.min.js?features=es6"></script>
+    <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+    <script>
+        window.MathJax = {
+            tex: {
+                inlineMath: [['$', '$'], ['\\(', '\\)']],
+                displayMath: [['$$', '$$'], ['\\[', '\\]']],
+                processEscapes: true,
+                processEnvironments: true
+            },
+            options: {
+                skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre']
+            }
+        };
+    </script>
+</head>
+<body>
+    <div class="chat-container">
+        <h1>🤖 AI Sidekick Plugin - Complete Feature Demonstration</h1>
+
+        <div class="feature-summary">
+            <h2>✅ Implemented Features</h2>
+            <ul>
+                <li><strong>Markdown Formatting:</strong> Headers, lists, emphasis, code blocks</li>
+                <li><strong>Mathematical Expressions:</strong> Inline and display math with MathJax</li>
+                <li><strong>Code Syntax Highlighting:</strong> Multiple programming languages</li>
+                <li><strong>Rich Text Rendering:</strong> Professional chat interface</li>
+                <li><strong>Message Display Fix:</strong> Resolved WebView/TextView mismatch</li>
+            </ul>
+        </div>
+
+        <div class="test-section">
+            <h2>📝 Markdown Formatting Test</h2>
+
+            <div class="message user-message">
+                <strong>User:</strong> Can you explain sorting algorithms with proper formatting?
+            </div>
+
+            <div class="message ai-message">
+                <strong>AI:</strong><br><br>
+                <h1>Sorting Algorithms Overview</h1>
+
+                <p>Sorting algorithms are fundamental in computer science. Here are the most common ones:</p>
+
+                <h2>Time Complexity Comparison</h2>
+
+                <ul>
+                    <li><strong>Bubble Sort:</strong> <em>O(n²)</em> - Simple but inefficient</li>
+                    <li><strong>Quick Sort:</strong> <em>O(n log n)</em> average, <em>O(n²)</em> worst</li>
+                    <li><strong>Merge Sort:</strong> <em>O(n log n)</em> - Stable and predictable</li>
+                    <li><strong>Heap Sort:</strong> <em>O(n log n)</em> - In-place sorting</li>
+                </ul>
+
+                <h3>Quick Sort Implementation</h3>
+
+                <p>Here's a simple <code>quicksort</code> implementation in C:</p>
+
+                <pre><code class="language-c">void quicksort(int arr[], int low, int high) {
+    if (low < high) {
+        int pi = partition(arr, low, high);
+        quicksort(arr, low, pi - 1);
+        quicksort(arr, pi + 1, high);
+    }
+}
+
+int partition(int arr[], int low, int high) {
+    int pivot = arr[high];
+    int i = (low - 1);
+
+    for (int j = low; j <= high - 1; j++) {
+        if (arr[j] < pivot) {
+            i++;
+            swap(&arr[i], &arr[j]);
+        }
+    }
+    swap(&arr[i + 1], &arr[high]);
+    return (i + 1);
+}</code></pre>
+
+                <h3>Algorithm Analysis</h3>
+
+                <p>The mathematical relationship for divide-and-conquer algorithms:</p>
+
+                <p>For Quick Sort, the recurrence relation is: $T(n) = T(k) + T(n-k-1) + \Theta(n)$</p>
+
+                <p>In the average case, this simplifies to:</p>
+
+                <div class="math-display">$$T(n) = \Theta(n \log n)$$</div>
+
+                <p>The space complexity is $O(\log n)$ due to the recursion stack.</p>
+
+                <h3>Performance Summary</h3>
+
+                <ol>
+                    <li><strong>Best Case:</strong> $\Omega(n \log n)$ - When pivot divides array evenly</li>
+                    <li><strong>Average Case:</strong> $\Theta(n \log n)$ - Random pivot selection</li>
+                    <li><strong>Worst Case:</strong> $O(n^2)$ - When pivot is always smallest/largest</li>
+                </ol>
+
+                <p>For optimal performance, use <em>randomized pivot selection</em> or the <strong>median-of-three</strong> method.</p>
+            </div>
+        </div>
+
+        <div class="test-section">
+            <h2>🧮 Mathematical Expression Test</h2>
+
+            <div class="message user-message">
+                <strong>User:</strong> Show me some complex mathematical formulas
+            </div>
+
+            <div class="message ai-message">
+                <strong>AI:</strong><br><br>
+                <h2>Mathematical Expressions</h2>
+
+                <p>Here are various mathematical concepts with proper notation:</p>
+
+                <h3>Calculus</h3>
+                <p>The fundamental theorem of calculus: $\int_a^b f'(x) dx = f(b) - f(a)$</p>
+
+                <p>Taylor series expansion:</p>
+                <div class="math-display">$$f(x) = \sum_{n=0}^{\infty} \frac{f^{(n)}(a)}{n!}(x-a)^n$$</div>
+
+                <h3>Linear Algebra</h3>
+                <p>Matrix multiplication: $(AB)_{ij} = \sum_{k=1}^n A_{ik}B_{kj}$</p>
+
+                <p>Eigenvalue equation:</p>
+                <div class="math-display">$$Av = \lambda v$$</div>
+
+                <h3>Statistics</h3>
+                <p>Normal distribution probability density: $f(x) = \frac{1}{\sigma\sqrt{2\pi}} e^{-\frac{1}{2}(\frac{x-\mu}{\sigma})^2}$</p>
+
+                <p>Bayes' theorem:</p>
+                <div class="math-display">$$P(A|B) = \frac{P(B|A)P(A)}{P(B)}$$</div>
+
+                <h3>Algorithms</h3>
+                <p>Master theorem for divide-and-conquer: $T(n) = aT(\frac{n}{b}) + f(n)$</p>
+
+                <p>Big O notation examples:</p>
+                <ul>
+                    <li>Constant time: $O(1)$</li>
+                    <li>Logarithmic: $O(\log n)$</li>
+                    <li>Linear: $O(n)$</li>
+                    <li>Quadratic: $O(n^2)$</li>
+                    <li>Exponential: $O(2^n)$</li>
+                </ul>
+            </div>
+        </div>
+
+        <div class="test-section">
+            <h2>💻 Code Highlighting Test</h2>
+
+            <div class="message user-message">
+                <strong>User:</strong> Show code examples in different languages
+            </div>
+
+            <div class="message ai-message">
+                <strong>AI:</strong><br><br>
+                <h2>Multi-Language Code Examples</h2>
+
+                <h3>Python</h3>
+                <pre><code class="language-python">def fibonacci(n):
+    """Generate Fibonacci sequence up to n"""
+    if n <= 0:
+        return []
+    elif n == 1:
+        return [0]
+
+    fib = [0, 1]
+    while len(fib) < n:
+        fib.append(fib[-1] + fib[-2])
+    return fib
+
+# Usage
+print(fibonacci(10))</code></pre>
+
+                <h3>JavaScript</h3>
+                <pre><code class="language-javascript">class BinaryTree {
+    constructor(value) {
+        this.value = value;
+        this.left = null;
+        this.right = null;
+    }
+
+    insert(value) {
+        if (value < this.value) {
+            this.left = this.left ? this.left.insert(value) : new BinaryTree(value);
+        } else {
+            this.right = this.right ? this.right.insert(value) : new BinaryTree(value);
+        }
+        return this;
+    }
+}</code></pre>
+
+                <h3>SQL</h3>
+                <pre><code class="language-sql">SELECT
+    u.username,
+    COUNT(p.id) as post_count,
+    AVG(p.rating) as avg_rating
+FROM users u
+LEFT JOIN posts p ON u.id = p.user_id
+WHERE u.created_at >= '2024-01-01'
+GROUP BY u.id, u.username
+HAVING COUNT(p.id) > 5
+ORDER BY avg_rating DESC;</code></pre>
+
+                <p>Each language gets appropriate syntax highlighting when rendered in the WebView!</p>
+            </div>
+        </div>
+
+        <div class="feature-summary">
+            <h2>🎯 Plugin Capabilities Summary</h2>
+            <p>The AI Sidekick plugin now provides a <strong>complete rich text experience</strong> for AI conversations:</p>
+
+            <ul>
+                <li>✅ <strong>Professional markdown rendering</strong> with full formatting support</li>
+                <li>✅ <strong>Mathematical expressions</strong> rendered with MathJax (LaTeX notation)</li>
+                <li>✅ <strong>Syntax-highlighted code blocks</strong> for multiple programming languages</li>
+                <li>✅ <strong>Structured content</strong> with headers, lists, and emphasis</li>
+                <li>✅ <strong>Safe HTML rendering</strong> with proper text escaping</li>
+                <li>✅ <strong>Responsive design</strong> that works well in Geany's interface</li>
+            </ul>
+
+            <p><em>This transforms AI conversations from plain text to rich, formatted technical discussions!</em></p>
+        </div>
+    </div>
+</body>
+</html>

@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>AI Sidekick Markdown Test</title>
+    <script src="https://polyfill.io/v3/polyfill.min.js?features=es6"></script>
+    <script id="MathJax-script" async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+    <script>
+    window.MathJax = {
+      tex: {
+        inlineMath: [['$', '$'], ['\\(', '\\)']],
+        displayMath: [['$$', '$$'], ['\\[', '\\]']]
+      },
+      options: {
+        renderActions: {
+          addMenu: [0, '', '']
+        }
+      }
+    };
+    </script>
+    <style>
+        body { font-family: sans-serif; font-size: 14px; padding: 10px; margin: 0; line-height: 1.6; }
+        .user-message { background-color: #e3f2fd; padding: 10px; border-radius: 8px; margin-bottom: 10px; border-left: 4px solid #2196f3; }
+        .ai-message { background-color: #f1f8e9; padding: 10px; border-radius: 8px; margin-bottom: 10px; border-left: 4px solid #4caf50; }
+        .error-message { background-color: #ffebee; padding: 10px; border-radius: 8px; margin-bottom: 10px; border-left: 4px solid #f44336; }
+        .message-content { margin-top: 8px; }
+        strong { color: #333; margin-right: 8px; }
+        div { word-wrap: break-word; }
+        .MathJax { font-size: 1.1em !important; }
+        /* Markdown formatting styles */
+        h1, h2, h3, h4, h5, h6 { margin: 0.5em 0; color: #333; }
+        h1 { font-size: 1.5em; border-bottom: 2px solid #eee; padding-bottom: 0.3em; }
+        h2 { font-size: 1.3em; border-bottom: 1px solid #eee; padding-bottom: 0.3em; }
+        h3 { font-size: 1.1em; }
+        p { margin: 0.5em 0; }
+        em { font-style: italic; color: #555; }
+        strong { font-weight: bold; color: #333; }
+        code { background-color: #f4f4f4; padding: 2px 4px; border-radius: 3px; font-family: 'Courier New', monospace; font-size: 0.9em; }
+        pre { background-color: #f8f8f8; border: 1px solid #ddd; border-radius: 4px; padding: 10px; overflow-x: auto; margin: 0.5em 0; }
+        pre code { background-color: transparent; padding: 0; border-radius: 0; font-size: 0.85em; }
+        ul, ol { margin: 0.5em 0; padding-left: 2em; }
+        li { margin: 0.2em 0; }
+        ul li { list-style-type: disc; }
+        ol li { list-style-type: decimal; }
+        br { line-height: 1.5; }
+    </style>
+</head>
+<body>
+    <h1>AI Sidekick Markdown + MathJax Test</h1>
+    <p>This page demonstrates the new markdown rendering capability combined with mathematical expressions.</p>
+
+    <div class="user-message">
+        <strong>You:</strong>
+        <div class="message-content">
+            <p>Can you help me understand <strong>data structures</strong> and provide a <em>comprehensive</em> overview?</p>
+        </div>
+    </div>
+
+    <div class="ai-message">
+        <strong>AI:</strong>
+        <div class="message-content">
+            <h1>Data Structures Overview</h1>
+            <p>Here's a comprehensive guide to <strong>fundamental data structures</strong>:</p>
+
+            <h2>Basic Data Structures</h2>
+
+            <h3>1. Arrays</h3>
+            <ul>
+                <li><strong>Definition:</strong> Contiguous memory locations storing elements of the same type</li>
+                <li><strong>Access Time:</strong> $O(1)$ for index-based access</li>
+                <li><strong>Use Case:</strong> When you need fast random access to elements</li>
+            </ul>
+
+            <h3>2. Linked Lists</h3>
+            <ul>
+                <li><em>Singly Linked:</em> Each node points to the next</li>
+                <li><em>Doubly Linked:</em> Each node has pointers to both next and previous</li>
+                <li><strong>Time Complexity:</strong> $O(n)$ for search, $O(1)$ for insertion/deletion at known position</li>
+            </ul>
+
+            <h2>Advanced Structures</h2>
+
+            <h3>Binary Trees</h3>
+            <p>A <em>binary tree</em> is a hierarchical structure where each node has at most two children.</p>
+
+            <p><strong>Tree Height:</strong> For a balanced binary tree with $n$ nodes:</p>
+            <p>$$h = \log_2(n)$$</p>
+
+            <h3>Hash Tables</h3>
+            <p>Hash tables provide average-case $O(1)$ operations using a hash function:</p>
+            <p>$$\text{index} = \text{hash}(\text{key}) \bmod \text{table\_size}$$</p>
+
+            <h2>Implementation Example</h2>
+            <p>Here's a simple <code>Node</code> class in Python:</p>
+
+            <pre><code class="language-python">class Node:
+    def __init__(self, data):
+        self.data = data
+        self.next = None
+
+    def __str__(self):
+        return f"Node({self.data})"</code></pre>
+        </div>
+    </div>
+
+    <div class="user-message">
+        <strong>You:</strong>
+        <div class="message-content">
+            <p>What about <strong>time complexity</strong> analysis? Can you give me some examples?</p>
+        </div>
+    </div>
+
+    <div class="ai-message">
+        <strong>AI:</strong>
+        <div class="message-content">
+            <h2>Time Complexity Analysis</h2>
+
+            <p>Time complexity describes how the runtime of an algorithm grows with input size $n$.</p>
+
+            <h3>Common Complexities</h3>
+            <ol>
+                <li><strong>Constant Time:</strong> $O(1)$
+                    <ul>
+                        <li>Array element access: <code>arr[index]</code></li>
+                        <li>Hash table lookup (average case)</li>
+                    </ul>
+                </li>
+                <li><strong>Logarithmic Time:</strong> $O(\log n)$
+                    <ul>
+                        <li>Binary search in sorted array</li>
+                        <li>Operations in balanced trees</li>
+                    </ul>
+                </li>
+                <li><strong>Linear Time:</strong> $O(n)$
+                    <ul>
+                        <li>Linear search: finding element in unsorted array</li>
+                        <li>Traversing a linked list</li>
+                    </ul>
+                </li>
+                <li><strong>Quadratic Time:</strong> $O(n^2)$
+                    <ul>
+                        <li>Bubble sort, selection sort</li>
+                        <li>Nested loops over same data</li>
+                    </ul>
+                </li>
+            </ol>
+
+            <h3>Master Theorem</h3>
+            <p>For divide-and-conquer algorithms with recurrence:</p>
+            <p>$$T(n) = aT\left(\frac{n}{b}\right) + f(n)$$</p>
+
+            <p>Where:</p>
+            <ul>
+                <li>$a \geq 1$ (number of subproblems)</li>
+                <li>$b > 1$ (factor by which subproblem size is reduced)</li>
+                <li>$f(n)$ is the cost of work done outside recursive calls</li>
+            </ul>
+
+            <h3>Practical Example</h3>
+            <p>Consider <em>merge sort</em>:</p>
+
+            <pre><code class="language-python">def merge_sort(arr):
+    if len(arr) <= 1:
+        return arr
+
+    mid = len(arr) // 2
+    left = merge_sort(arr[:mid])    # T(n/2)
+    right = merge_sort(arr[mid:])   # T(n/2)
+
+    return merge(left, right)       # O(n)</code></pre>
+
+            <p>This gives us $T(n) = 2T(n/2) + O(n)$, which resolves to $O(n \log n)$.</p>
+        </div>
+    </div>
+
+    <script>
+        // Simulate the auto-scroll and MathJax rendering
+        window.scrollTo(0, document.body.scrollHeight);
+        if (window.MathJax && MathJax.typesetPromise) {
+            MathJax.typesetPromise().catch(function (err) {
+                console.log('MathJax typeset failed: ' + err.message);
+            });
+        }
+    </script>
+</body>
+</html>

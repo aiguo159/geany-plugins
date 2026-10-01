@@ -1,0 +1,249 @@
+<!DOCTYPE html><html><head>
+<meta charset='utf-8'>
+<meta name='viewport' content='width=device-width, initial-scale=1'>
+
+<!-- Pico.css framework for beautiful styling (10KB) -->
+<link rel='stylesheet' href='https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css'>
+
+<!-- Highlight.js for syntax highlighting (6KB core) -->
+<link rel='stylesheet' href='https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11/build/styles/atom-one-dark.min.css'>
+<script src='https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11/build/highlight.min.js'></script>
+
+<!-- MathJax for mathematical equations -->
+<script src='https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js'></script>
+<script>
+window.MathJax = {
+  tex: {
+    inlineMath: [['$', '$'], ['\\(', '\\)']],
+    displayMath: [['$$', '$$'], ['\\[', '\\]']]
+  },
+  options: {
+    renderActions: {
+      addMenu: [0, '', '']
+    }
+  }
+};
+</script>
+
+<!-- Custom styles for AI-Sidekick -->
+<style>
+  body { padding: 1rem; }
+  article { margin-bottom: 1rem; }
+  article[data-role='user'] {
+    border-left: 4px solid var(--primary);
+    background: var(--card-background-color);
+    padding: 1rem;
+    border-radius: var(--border-radius);
+  }
+  article[data-role='ai'] {
+    border-left: 4px solid var(--secondary);
+    background: var(--card-background-color);
+    padding: 1rem;
+    border-radius: var(--border-radius);
+  }
+  article[data-role='error'] {
+    border-left: 4px solid #e53935;
+    background: var(--card-background-color);
+    padding: 1rem;
+    border-radius: var(--border-radius);
+  }
+  article header {
+    margin-bottom: 0.5rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  article header small {
+    color: var(--muted-color);
+    font-size: 0.8rem;
+  }
+  pre { position: relative; margin: 1rem 0; }
+  .copy-btn {
+    position: absolute;
+    top: 0.5rem;
+    right: 0.5rem;
+    padding: 0.25rem 0.5rem;
+    font-size: 0.75rem;
+    opacity: 0.7;
+    transition: opacity 0.2s;
+  }
+  .copy-btn:hover { opacity: 1; }
+  .message-content { word-wrap: break-word; }
+</style>
+
+<!-- JavaScript enhancements -->
+<script>
+  document.addEventListener('DOMContentLoaded', () => {
+    // Apply syntax highlighting to all code blocks
+    hljs.highlightAll();
+
+    // Add copy buttons to code blocks
+    document.querySelectorAll('pre code').forEach(block => {
+      const btn = document.createElement('button');
+      btn.className = 'outline secondary copy-btn';
+      btn.textContent = 'Copy';
+      btn.onclick = (e) => {
+        e.preventDefault();
+        navigator.clipboard.writeText(block.textContent).then(() => {
+          btn.textContent = 'Copied!';
+          setTimeout(() => btn.textContent = 'Copy', 2000);
+        });
+      };
+      block.parentElement.appendChild(btn);
+    });
+
+    // Auto-scroll to bottom
+    window.scrollTo(0, document.body.scrollHeight);
+  });
+</script>
+</head><body>
+
+<!-- Example Chat Messages -->
+
+<article data-role='user'>
+  <header>
+    <strong>You</strong>
+    <small>2:30 PM</small>
+  </header>
+  <div class='message-content'>
+    <p>How do I implement a binary search algorithm in Python?</p>
+  </div>
+</article>
+
+<article data-role='ai'>
+  <header>
+    <strong>AI Assistant</strong>
+    <small>2:30 PM</small>
+  </header>
+  <div class='message-content'>
+    <p>Here's a clean implementation of binary search in Python:</p>
+
+    <pre><code class="language-python">def binary_search(arr, target):
+    """
+    Perform binary search on a sorted array.
+
+    Args:
+        arr: Sorted list of comparable elements
+        target: Element to search for
+
+    Returns:
+        Index of target if found, -1 otherwise
+    """
+    left, right = 0, len(arr) - 1
+
+    while left <= right:
+        mid = (left + right) // 2
+
+        if arr[mid] == target:
+            return mid
+        elif arr[mid] < target:
+            left = mid + 1
+        else:
+            right = mid - 1
+
+    return -1
+
+# Example usage
+numbers = [1, 3, 5, 7, 9, 11, 13, 15]
+result = binary_search(numbers, 7)
+print(f"Found at index: {result}")  # Output: Found at index: 3</code></pre>
+
+    <h3>Time Complexity</h3>
+    <p>Binary search has a time complexity of <strong>O(log n)</strong>, making it very efficient for large sorted datasets.</p>
+
+    <p>The algorithm works by:</p>
+    <ol>
+      <li>Starting with the middle element</li>
+      <li>If target equals middle, we're done</li>
+      <li>If target is less than middle, search left half</li>
+      <li>If target is greater than middle, search right half</li>
+      <li>Repeat until found or search space is empty</li>
+    </ol>
+  </div>
+</article>
+
+<article data-role='user'>
+  <header>
+    <strong>You</strong>
+    <small>2:32 PM</small>
+  </header>
+  <div class='message-content'>
+    <p>Can you show me the mathematical formula for calculating the midpoint?</p>
+  </div>
+</article>
+
+<article data-role='ai'>
+  <header>
+    <strong>AI Assistant</strong>
+    <small>2:32 PM</small>
+  </header>
+  <div class='message-content'>
+    <p>The midpoint formula in binary search is:</p>
+
+    <p>$$\text{mid} = \left\lfloor \frac{\text{left} + \text{right}}{2} \right\rfloor$$</p>
+
+    <p>Or to avoid potential integer overflow in some languages:</p>
+
+    <p>$$\text{mid} = \text{left} + \left\lfloor \frac{\text{right} - \text{left}}{2} \right\rfloor$$</p>
+
+    <p>In Python, integer division <code>//</code> automatically gives us the floor, so:</p>
+
+    <pre><code class="language-python">mid = (left + right) // 2
+# or safer version:
+mid = left + (right - left) // 2</code></pre>
+  </div>
+</article>
+
+<article data-role='user'>
+  <header>
+    <strong>You</strong>
+    <small>2:35 PM</small>
+  </header>
+  <div class='message-content'>
+    <p>What about JavaScript implementation?</p>
+  </div>
+</article>
+
+<article data-role='ai'>
+  <header>
+    <strong>AI Assistant</strong>
+    <small>2:35 PM</small>
+  </header>
+  <div class='message-content'>
+    <p>Here's the JavaScript version:</p>
+
+    <pre><code class="language-javascript">function binarySearch(arr, target) {
+  let left = 0;
+  let right = arr.length - 1;
+
+  while (left <= right) {
+    const mid = Math.floor((left + right) / 2);
+
+    if (arr[mid] === target) {
+      return mid;
+    } else if (arr[mid] < target) {
+      left = mid + 1;
+    } else {
+      right = mid - 1;
+    }
+  }
+
+  return -1;
+}
+
+// Example usage
+const numbers = [1, 3, 5, 7, 9, 11, 13, 15];
+const result = binarySearch(numbers, 7);
+console.log(`Found at index: ${result}`); // Output: Found at index: 3</code></pre>
+
+    <h3>Key Differences from Python</h3>
+    <ul>
+      <li>Use <code>Math.floor()</code> for integer division</li>
+      <li>Use <code>const</code>/<code>let</code> instead of just variable names</li>
+      <li>Use <code>===</code> for strict equality comparison</li>
+      <li><code>console.log()</code> instead of <code>print()</code></li>
+    </ul>
+  </div>
+</article>
+
+</body></html>
