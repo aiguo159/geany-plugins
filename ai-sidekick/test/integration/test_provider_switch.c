@@ -30,6 +30,37 @@ static const gchar *get_model_label(GtkWidget *toggle_btn)
 	return lbl ? gtk_label_get_text(GTK_LABEL(lbl)) : "";
 }
 
+static GtkWidget *find_api_key_entry(GtkWidget *widget)
+{
+	if (GTK_IS_CONTAINER(widget))
+	{
+		GList *children = gtk_container_get_children(GTK_CONTAINER(widget));
+		GtkWidget *prev = NULL;
+		for (GList *l = children; l != NULL; l = l->next)
+		{
+			GtkWidget *child = GTK_WIDGET(l->data);
+			if (GTK_IS_ENTRY(child) && prev && GTK_IS_LABEL(prev))
+			{
+				const gchar *txt = gtk_label_get_text(GTK_LABEL(prev));
+				if (txt && strstr(txt, "API Key"))
+				{
+					g_list_free(children);
+					return child;
+				}
+			}
+			GtkWidget *found = find_api_key_entry(child);
+			if (found)
+			{
+				g_list_free(children);
+				return found;
+			}
+			prev = child;
+		}
+		g_list_free(children);
+	}
+	return NULL;
+}
+
 int main(int argc, char *argv[])
 {
 	gtk_init(&argc, &argv);
@@ -67,9 +98,10 @@ int main(int argc, char *argv[])
 	gchar *test_conf = g_build_filename(conf_dir, "ai-sidekick.conf", NULL);
 	g_free(conf_dir);
 
-	/* Set up initial config: OpenAI with gpt-5.6-luna */
+	/* Set up initial config: OpenAI with gpt-5.6-luna and API key */
 	GKeyFile *kf = g_key_file_new();
 	g_key_file_set_string(kf, "general", "ai_provider", "OpenAI");
+	g_key_file_set_string(kf, "general", "api_key_OpenAI", "sk-openai-test-key");
 	g_key_file_set_string(kf, "general", "selected_model", "gpt-5.6-luna");
 	g_key_file_set_string(kf, "general", "selected_model_OpenAI", "gpt-5.6-luna");
 	g_key_file_set_string(kf, "general", "models_OpenAI", "gpt-5.6-luna,gpt-4o,gpt-4o-mini");
@@ -86,6 +118,12 @@ int main(int argc, char *argv[])
 	if (g_module_symbol(mod, "ai_provider", (gpointer*)&ai_provider_sym) && ai_provider_sym)
 	{
 		*ai_provider_sym = g_strdup("OpenAI");
+	}
+
+	gchar **api_key_sym = NULL;
+	if (g_module_symbol(mod, "api_key", (gpointer*)&api_key_sym) && api_key_sym)
+	{
+		*api_key_sym = g_strdup("sk-openai-test-key");
 	}
 
 	gchar **selected_model_sym = NULL;
@@ -127,19 +165,24 @@ int main(int argc, char *argv[])
 
 	GtkWidget *combo = find_child_by_type(page, GTK_TYPE_COMBO_BOX);
 	GtkWidget *toggle_btn = find_child_by_type(page, GTK_TYPE_TOGGLE_BUTTON);
+	GtkWidget *key_entry = find_api_key_entry(page);
 
 	g_assert(combo != NULL);
 	g_assert(toggle_btn != NULL);
+	g_assert(key_entry != NULL);
 
 	/* Set provider to OpenAI (index 1) */
 	g_print("test_conf path: %s\n", test_conf);
 	g_print("Setting provider combo to OpenAI (index 1)...\n");
 	gtk_combo_box_set_active(GTK_COMBO_BOX(combo), 1);
 
-	/* Check state: OpenAI with gpt-5.6-luna */
+	/* Check state: OpenAI with gpt-5.6-luna and sk-openai-test-key */
 	const gchar *cur_label = get_model_label(toggle_btn);
+	const gchar *cur_key = gtk_entry_get_text(GTK_ENTRY(key_entry));
 	g_print("Active model for OpenAI: %s\n", cur_label);
+	g_print("Active API key for OpenAI: %s\n", cur_key);
 	g_assert_cmpstr(cur_label, ==, "gpt-5.6-luna");
+	g_assert_cmpstr(cur_key, ==, "sk-openai-test-key");
 
 	/* Step 1: Change provider combo to OpenAI-compatible (index 4) */
 	g_print("Step 1: Changing provider combo to OpenAI-compatible...\n");
@@ -147,31 +190,59 @@ int main(int argc, char *argv[])
 
 	/* Verify gpt-5.6-luna is NOT active in OpenAI-compatible */
 	cur_label = get_model_label(toggle_btn);
+	cur_key = gtk_entry_get_text(GTK_ENTRY(key_entry));
 	g_print("Active model after changing to OpenAI-compatible: %s\n", cur_label);
+	g_print("API key for OpenAI-compatible (unconfigured): '%s'\n", cur_key);
 	g_assert_cmpstr(cur_label, !=, "gpt-5.6-luna");
 	g_assert_cmpstr(cur_label, ==, "llama3.2");
+	g_assert_cmpstr(cur_key, ==, "");
 	g_print("PASS: gpt-5.6-luna was NOT used as active model for OpenAI-compatible!\n");
+
+	/* Configure key for OpenAI-compatible */
+	gtk_entry_set_text(GTK_ENTRY(key_entry), "compat-key-777");
 
 	/* Step 2: Change provider combo to Claude (index 2) */
 	g_print("\nStep 2: Changing provider combo to Claude...\n");
 	gtk_combo_box_set_active(GTK_COMBO_BOX(combo), 2);
 	cur_label = get_model_label(toggle_btn);
+	cur_key = gtk_entry_get_text(GTK_ENTRY(key_entry));
 	g_print("Active model for Claude: %s\n", cur_label);
+	g_print("API key for Claude (unconfigured): '%s'\n", cur_key);
 	g_assert_cmpstr(cur_label, !=, "gpt-5.6-luna");
 	g_assert_cmpstr(cur_label, ==, "claude-3-7-sonnet-20250219");
+	g_assert_cmpstr(cur_key, ==, "");
 	g_print("PASS: Claude has its own default active model!\n");
+
+	/* Configure key for Claude */
+	gtk_entry_set_text(GTK_ENTRY(key_entry), "sk-ant-claude-888");
 
 	/* Step 3: Switch back to OpenAI (index 1) */
 	g_print("\nStep 3: Switching combo back to OpenAI...\n");
 	gtk_combo_box_set_active(GTK_COMBO_BOX(combo), 1);
 	cur_label = get_model_label(toggle_btn);
+	cur_key = gtk_entry_get_text(GTK_ENTRY(key_entry));
 	g_print("Active model after switching back to OpenAI: %s\n", cur_label);
+	g_print("Restored API key for OpenAI: %s\n", cur_key);
 	g_assert_cmpstr(cur_label, ==, "gpt-5.6-luna");
-	g_print("PASS: OpenAI retained gpt-5.6-luna!\n");
+	g_assert_cmpstr(cur_key, ==, "sk-openai-test-key");
+	g_print("PASS: OpenAI retained gpt-5.6-luna and restored sk-openai-test-key!\n");
+
+	/* Switch to Claude: verify sk-ant-claude-888 is restored */
+	g_print("\nSwitching combo back to Claude...\n");
+	gtk_combo_box_set_active(GTK_COMBO_BOX(combo), 2);
+	cur_key = gtk_entry_get_text(GTK_ENTRY(key_entry));
+	g_print("Restored API key for Claude: %s\n", cur_key);
+	g_assert_cmpstr(cur_key, ==, "sk-ant-claude-888");
+	g_print("PASS: Claude restored in-dialog key sk-ant-claude-888!\n");
 
 	/* Step 4: Switch to OpenAI-compatible and save */
 	g_print("\nStep 4: Switching to OpenAI-compatible and saving via OK...\n");
 	gtk_combo_box_set_active(GTK_COMBO_BOX(combo), 4);
+	cur_key = gtk_entry_get_text(GTK_ENTRY(key_entry));
+	g_print("Restored API key for OpenAI-compatible: %s\n", cur_key);
+	g_assert_cmpstr(cur_key, ==, "compat-key-777");
+	g_print("PASS: OpenAI-compatible restored in-dialog key compat-key-777!\n");
+
 	gtk_dialog_response(GTK_DIALOG(dialog), GTK_RESPONSE_OK);
 	gtk_widget_destroy(dialog);
 
@@ -182,16 +253,28 @@ int main(int argc, char *argv[])
 	gchar *saved_active_model = g_key_file_get_string(saved_kf, "general", "selected_model", NULL);
 	gchar *saved_compat_model = g_key_file_get_string(saved_kf, "general", "selected_model_OpenAI-compatible", NULL);
 	gchar *saved_openai_model = g_key_file_get_string(saved_kf, "general", "selected_model_OpenAI", NULL);
+	gboolean has_legacy_api_key = g_key_file_has_key(saved_kf, "general", "api_key", NULL);
+	gchar *saved_compat_key = g_key_file_get_string(saved_kf, "general", "api_key_OpenAI-compatible", NULL);
+	gchar *saved_openai_key = g_key_file_get_string(saved_kf, "general", "api_key_OpenAI", NULL);
+	gchar *saved_claude_key = g_key_file_get_string(saved_kf, "general", "api_key_Claude", NULL);
 
 	g_print("Saved provider: %s\n", saved_provider);
 	g_print("Saved active model: %s\n", saved_active_model);
 	g_print("Saved OpenAI-compatible model: %s\n", saved_compat_model);
 	g_print("Saved OpenAI model: %s\n", saved_openai_model);
+	g_print("Has legacy 'api_key' in saved config: %s\n", has_legacy_api_key ? "yes" : "no");
+	g_print("Saved OpenAI-compatible API key: %s\n", saved_compat_key);
+	g_print("Saved OpenAI API key: %s\n", saved_openai_key);
+	g_print("Saved Claude API key: %s\n", saved_claude_key);
 
 	g_assert_cmpstr(saved_provider, ==, "OpenAI-compatible");
 	g_assert_cmpstr(saved_active_model, ==, "llama3.2");
 	g_assert_cmpstr(saved_compat_model, ==, "llama3.2");
 	g_assert_cmpstr(saved_openai_model, ==, "gpt-5.6-luna");
+	g_assert_false(has_legacy_api_key);
+	g_assert_cmpstr(saved_compat_key, ==, "compat-key-777");
+	g_assert_cmpstr(saved_openai_key, ==, "sk-openai-test-key");
+	g_assert_cmpstr(saved_claude_key, ==, "sk-ant-claude-888");
 
 	g_key_file_free(saved_kf);
 
@@ -209,22 +292,38 @@ int main(int argc, char *argv[])
 
 	combo = find_child_by_type(page, GTK_TYPE_COMBO_BOX);
 	toggle_btn = find_child_by_type(page, GTK_TYPE_TOGGLE_BUTTON);
+	key_entry = find_api_key_entry(page);
 
 	cur_label = get_model_label(toggle_btn);
+	cur_key = gtk_entry_get_text(GTK_ENTRY(key_entry));
 	g_print("Initial active model on re-open: %s\n", cur_label);
+	g_print("Initial active API key on re-open: %s\n", cur_key);
 	g_assert_cmpstr(cur_label, ==, "llama3.2");
+	g_assert_cmpstr(cur_key, ==, "compat-key-777");
 
-	/* Switch to OpenAI: verify gpt-5.6-luna is restored */
+	/* Switch to OpenAI: verify gpt-5.6-luna and sk-openai-test-key are restored */
 	gtk_combo_box_set_active(GTK_COMBO_BOX(combo), 1);
 	cur_label = get_model_label(toggle_btn);
+	cur_key = gtk_entry_get_text(GTK_ENTRY(key_entry));
 	g_print("Active model after switching to OpenAI: %s\n", cur_label);
+	g_print("Active API key after switching to OpenAI: %s\n", cur_key);
 	g_assert_cmpstr(cur_label, ==, "gpt-5.6-luna");
+	g_assert_cmpstr(cur_key, ==, "sk-openai-test-key");
 
-	/* Switch back to OpenAI-compatible: verify llama3.2 is restored */
+	/* Switch to Claude: verify sk-ant-claude-888 is restored */
+	gtk_combo_box_set_active(GTK_COMBO_BOX(combo), 2);
+	cur_key = gtk_entry_get_text(GTK_ENTRY(key_entry));
+	g_print("Active API key after switching to Claude: %s\n", cur_key);
+	g_assert_cmpstr(cur_key, ==, "sk-ant-claude-888");
+
+	/* Switch back to OpenAI-compatible: verify llama3.2 and compat-key-777 are restored */
 	gtk_combo_box_set_active(GTK_COMBO_BOX(combo), 4);
 	cur_label = get_model_label(toggle_btn);
+	cur_key = gtk_entry_get_text(GTK_ENTRY(key_entry));
 	g_print("Active model after switching back to OpenAI-compatible: %s\n", cur_label);
+	g_print("Active API key after switching back to OpenAI-compatible: %s\n", cur_key);
 	g_assert_cmpstr(cur_label, ==, "llama3.2");
+	g_assert_cmpstr(cur_key, ==, "compat-key-777");
 
 	gtk_dialog_response(GTK_DIALOG(dialog), GTK_RESPONSE_CANCEL);
 	gtk_widget_destroy(dialog);

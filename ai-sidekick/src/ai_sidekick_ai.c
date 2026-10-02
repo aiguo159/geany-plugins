@@ -54,7 +54,19 @@ static void on_ai_response_received(GObject *session, GAsyncResult *result, gpoi
 	{
 		if (!plugin_is_cleaning_up && ctx && ctx->callback)
 		{
-			ctx->callback(err->message, TRUE, ctx->user_data);
+			if (g_error_matches(err, G_IO_ERROR, G_IO_ERROR_TIMED_OUT) ||
+			    (err->message && g_strstr_len(err->message, -1, "timed out")))
+			{
+				gchar *msg = g_strdup_printf("AI response timed out (exceeded %u seconds). "
+				                             "You can increase or disable the timeout in AI-Sidekick Preferences.",
+				                             socket_timeout);
+				ctx->callback(msg, TRUE, ctx->user_data);
+				g_free(msg);
+			}
+			else
+			{
+				ctx->callback(err->message, TRUE, ctx->user_data);
+			}
 		}
 		g_clear_error(&err);
 		g_free(ctx);

@@ -36,6 +36,8 @@ int main(int argc, char **argv)
 		"save_config",
 		"free_configuration",
 		"save_models",
+		"get_provider_api_key",
+		"save_provider_api_key",
 		"markdown_to_html",
 		"get_theme_path",
 		"load_theme_css",
@@ -50,6 +52,19 @@ int main(int argc, char **argv)
 		"reparent_chat_panel",
 		"chat_apply_theme",
 		"reload_chat_display",
+		"db_init",
+		"db_init_with_path",
+		"db_cleanup",
+		"db_get_or_create_model_id",
+		"db_get_model_id",
+		"db_session_create",
+		"db_session_list",
+		"db_session_delete",
+		"db_message_add",
+		"db_message_list_by_session",
+		"update_active_model_id",
+		"active_model_id",
+		"active_session_id",
 		NULL
 	};
 

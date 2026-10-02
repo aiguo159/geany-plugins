@@ -43,6 +43,8 @@ void init_configuration(void);
 void save_config(void);
 void free_configuration(void);
 void save_models(const gchar *provider, GList *models);
+gchar *get_provider_api_key(const gchar *provider);
+void save_provider_api_key(const gchar *provider, const gchar *key);
 
 /* Geany plugin configure callback */
 GtkWidget *plugin_configure(GtkDialog *dialog);

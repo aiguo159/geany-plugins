@@ -118,6 +118,7 @@ void plugin_init(GeanyData *data)
 	geany_plugin = geany_plugin;
 
 	init_configuration();
+	db_init();
 
 	soup_session = soup_session_new();
 	soup_session_set_timeout(soup_session, socket_timeout);
@@ -208,6 +209,9 @@ void plugin_cleanup(void)
 
 	DBG_STR_LOG("AI-Sidekick: freeing configuration");
 	free_configuration();
+
+	DBG_STR_LOG("AI-Sidekick: closing database");
+	db_cleanup();
 
 	/* Clear global plugin reference */
 	geany_plugin = NULL;

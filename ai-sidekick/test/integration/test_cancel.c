@@ -2,6 +2,7 @@
 #include <gmodule.h>
 
 typedef struct {
+	gboolean debug_mode;
 	const gchar *configdir;
 } GeanyApp;
 

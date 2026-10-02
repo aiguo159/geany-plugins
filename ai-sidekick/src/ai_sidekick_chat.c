@@ -197,11 +197,17 @@ void chat_panel_append_message(const gchar *text, const gchar *tag_name)
 	{
 		role = "ai";
 		name = "AI Assistant";
+		db_message_add(active_session_id, "assistant", text, active_model_id);
 	}
 	else if (g_strcmp0(tag_name, "error-message") == 0)
 	{
 		role = "error";
 		name = "Error";
+		db_message_add(active_session_id, "error", text, active_model_id);
+	}
+	else
+	{
+		db_message_add(active_session_id, "user", text, active_model_id);
 	}
 
 	GDateTime *now = g_date_time_new_now_local();

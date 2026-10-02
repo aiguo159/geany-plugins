@@ -4,5 +4,7 @@ integration/test_modular_split
 integration/test_improvements
 integration/test_provider_switch
 integration/test_cancel
+integration/test_theme_switching
+unit/test_db_sessions
 *.o
 *.lo

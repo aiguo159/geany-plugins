@@ -49,6 +49,7 @@ echo ""
 echo "--- 1. Unit Tests ---"
 run_test "unit/test_markdown_features" "Markdown & Table Processing (unit)"
 run_test "unit/test_mathjax" "MathJax HTML Structure (unit)"
+run_test "unit/test_db_sessions" "SQLite DB, Model Mapping & Sessions (unit)"
 
 echo ""
 echo "--- 2. Integration Tests ---"

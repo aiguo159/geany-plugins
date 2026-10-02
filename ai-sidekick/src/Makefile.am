@@ -14,6 +14,8 @@ ai_sidekick_la_SOURCES = \
 	ai_sidekick_ai.h \
 	ai_sidekick_chat.c \
 	ai_sidekick_chat.h \
+	ai_sidekick_db.c \
+	ai_sidekick_db.h \
 	../../markdown/src/table_processor.c \
 	../../markdown/src/footnote_processor.c
 ai_sidekick_la_CPPFLAGS = \
@@ -28,7 +30,8 @@ ai_sidekick_la_CFLAGS = \
 ai_sidekick_la_LIBADD = \
 	$(COMMONLIBS) \
 	$(AI_SIDEKICK_LIBS) \
-	$(MARKDOWN_LIBS)
+	$(MARKDOWN_LIBS) \
+	-lsqlite3
 
 if MARKDOWN_PEG_MARKDOWN
 ai_sidekick_la_CFLAGS += -DFULL_PRICE -I$(top_srcdir)/markdown/peg-markdown

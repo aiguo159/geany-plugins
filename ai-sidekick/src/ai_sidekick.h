@@ -34,6 +34,7 @@
 #include "ai_sidekick_render.h"
 #include "ai_sidekick_ai.h"
 #include "ai_sidekick_chat.h"
+#include "ai_sidekick_db.h"
 
 #define EN_DEBUG_LOG
 
