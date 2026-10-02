@@ -214,32 +214,25 @@ static void on_ai_response_received(GObject *session, GAsyncResult *result, gpoi
 	g_free(ctx);
 }
 
-void ai_send_prompt(const gchar *message, AiResponseCallback callback, gpointer user_data)
+static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, const gchar *key,
+                                     const gchar *host, const gchar *message, gboolean stream,
+                                     gchar **out_url)
 {
 	SoupMessage *msg = NULL;
 	gchar *url = NULL;
-	const gchar *host = openai_compatible_host;
-	const gchar *key = api_key;
-	const gchar *model = selected_model;
-	const gchar *provider = ai_provider;
 
-	if (!provider || !*provider)
-	{
-		if (callback)
-			callback("Please select an AI provider in Preferences first.", TRUE, user_data);
-		return;
-	}
-
-	if (!model || !*model)
-	{
-		if (callback)
-			callback("Please select a model in AI-Sidekick Preferences first.", TRUE, user_data);
-		return;
-	}
+	if (!provider || !*provider || !model || !*model)
+		return NULL;
 
 	if (g_strcmp0(provider, "Google Gemini") == 0)
 	{
-		url = g_strdup_printf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s", model, key ? key : "");
+		if (stream)
+			url = g_strdup_printf("https://generativelanguage.googleapis.com/v1beta/models/%s:streamGenerateContent?alt=sse&key=%s",
+			                      model, key ? key : "");
+		else
+			url = g_strdup_printf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s",
+			                      model, key ? key : "");
+
 		msg = soup_message_new("POST", url);
 
 		JsonBuilder *builder = json_builder_new();
@@ -278,6 +271,11 @@ void ai_send_prompt(const gchar *message, AiResponseCallback callback, gpointer 
 		json_builder_begin_object(builder);
 		json_builder_set_member_name(builder, "model");
 		json_builder_add_string_value(builder, model);
+		if (stream)
+		{
+			json_builder_set_member_name(builder, "stream");
+			json_builder_add_boolean_value(builder, TRUE);
+		}
 		json_builder_set_member_name(builder, "messages");
 		json_builder_begin_array(builder);
 		json_builder_begin_object(builder);
@@ -310,6 +308,11 @@ void ai_send_prompt(const gchar *message, AiResponseCallback callback, gpointer 
 		json_builder_add_string_value(builder, model);
 		json_builder_set_member_name(builder, "max_tokens");
 		json_builder_add_int_value(builder, 4096);
+		if (stream)
+		{
+			json_builder_set_member_name(builder, "stream");
+			json_builder_add_boolean_value(builder, TRUE);
+		}
 		json_builder_set_member_name(builder, "messages");
 		json_builder_begin_array(builder);
 		json_builder_begin_object(builder);
@@ -341,6 +344,11 @@ void ai_send_prompt(const gchar *message, AiResponseCallback callback, gpointer 
 		json_builder_begin_object(builder);
 		json_builder_set_member_name(builder, "model");
 		json_builder_add_string_value(builder, model);
+		if (stream)
+		{
+			json_builder_set_member_name(builder, "stream");
+			json_builder_add_boolean_value(builder, TRUE);
+		}
 		json_builder_set_member_name(builder, "messages");
 		json_builder_begin_array(builder);
 		json_builder_begin_object(builder);
@@ -377,6 +385,11 @@ void ai_send_prompt(const gchar *message, AiResponseCallback callback, gpointer 
 		json_builder_begin_object(builder);
 		json_builder_set_member_name(builder, "model");
 		json_builder_add_string_value(builder, model);
+		if (stream)
+		{
+			json_builder_set_member_name(builder, "stream");
+			json_builder_add_boolean_value(builder, TRUE);
+		}
 		json_builder_set_member_name(builder, "messages");
 		json_builder_begin_array(builder);
 		json_builder_begin_object(builder);
@@ -396,34 +409,495 @@ void ai_send_prompt(const gchar *message, AiResponseCallback callback, gpointer 
 		g_object_unref(gen);
 		g_object_unref(builder);
 	}
-	else
+
+	*out_url = url;
+	return msg;
+}
+
+static gchar *parse_token_from_sse_json(const gchar *provider, const gchar *json_str,
+                                        gboolean *in_reasoning_io, gboolean *is_error_out)
+{
+	if (is_error_out)
+		*is_error_out = FALSE;
+
+	if (!json_str || !*json_str)
+		return NULL;
+
+	JsonParser *parser = json_parser_new();
+	if (!json_parser_load_from_data(parser, json_str, -1, NULL))
 	{
-		if (callback)
-			callback("Unsupported AI provider.", TRUE, user_data);
+		g_object_unref(parser);
+		return NULL;
+	}
+
+	JsonNode *root = json_parser_get_root(parser);
+	if (!root || !JSON_NODE_HOLDS_OBJECT(root))
+	{
+		g_object_unref(parser);
+		return NULL;
+	}
+
+	JsonObject *obj = json_node_get_object(root);
+	gchar *result = NULL;
+
+	/* Detect error object in JSON */
+	if (json_object_has_member(obj, "error"))
+	{
+		if (is_error_out)
+			*is_error_out = TRUE;
+		JsonObject *err_obj = json_object_get_object_member(obj, "error");
+		if (err_obj && json_object_has_member(err_obj, "message"))
+			result = g_strdup(json_object_get_string_member(err_obj, "message"));
+		else
+			result = g_strdup("AI provider returned an error.");
+		g_object_unref(parser);
+		return result;
+	}
+
+	if (g_strcmp0(provider, "Google Gemini") == 0)
+	{
+		if (json_object_has_member(obj, "candidates"))
+		{
+			JsonArray *cands = json_object_get_array_member(obj, "candidates");
+			if (json_array_get_length(cands) > 0)
+			{
+				JsonObject *cand = json_array_get_object_element(cands, 0);
+				if (json_object_has_member(cand, "content"))
+				{
+					JsonObject *content = json_object_get_object_member(cand, "content");
+					if (json_object_has_member(content, "parts"))
+					{
+						JsonArray *parts = json_object_get_array_member(content, "parts");
+						GString *accum = NULL;
+						for (guint i = 0; i < json_array_get_length(parts); i++)
+						{
+							JsonObject *part = json_array_get_object_element(parts, i);
+							if (json_object_has_member(part, "text"))
+							{
+								const gchar *t = json_object_get_string_member(part, "text");
+								if (t)
+								{
+									if (!accum)
+										accum = g_string_new(t);
+									else
+										g_string_append(accum, t);
+								}
+							}
+						}
+						if (accum)
+							result = g_string_free(accum, FALSE);
+					}
+				}
+			}
+		}
+	}
+	else if (g_strcmp0(provider, "Claude") == 0)
+	{
+		if (json_object_has_member(obj, "delta"))
+		{
+			JsonObject *delta = json_object_get_object_member(obj, "delta");
+			const gchar *type = json_object_has_member(delta, "type") ? json_object_get_string_member(delta, "type") : "";
+			if (g_strcmp0(type, "text_delta") == 0 && json_object_has_member(delta, "text"))
+			{
+				const gchar *text = json_object_get_string_member(delta, "text");
+				if (in_reasoning_io && *in_reasoning_io)
+				{
+					*in_reasoning_io = FALSE;
+					result = g_strdup_printf("</think>%s", text ? text : "");
+				}
+				else
+				{
+					result = g_strdup(text);
+				}
+			}
+			else if (g_strcmp0(type, "thinking_delta") == 0 && json_object_has_member(delta, "thinking"))
+			{
+				const gchar *thinking = json_object_get_string_member(delta, "thinking");
+				if (in_reasoning_io && !*in_reasoning_io)
+				{
+					*in_reasoning_io = TRUE;
+					result = g_strdup_printf("<think>%s", thinking ? thinking : "");
+				}
+				else
+				{
+					result = g_strdup(thinking);
+				}
+			}
+		}
+	}
+	else /* OpenAI, Kimi, OpenAI-compatible */
+	{
+		if (json_object_has_member(obj, "choices"))
+		{
+			JsonArray *choices = json_object_get_array_member(obj, "choices");
+			if (json_array_get_length(choices) > 0)
+			{
+				JsonObject *choice = json_array_get_object_element(choices, 0);
+				if (json_object_has_member(choice, "delta"))
+				{
+					JsonObject *delta = json_object_get_object_member(choice, "delta");
+					const gchar *rc = NULL;
+					if (json_object_has_member(delta, "reasoning_content"))
+						rc = json_object_get_string_member(delta, "reasoning_content");
+					else if (json_object_has_member(delta, "reasoning"))
+						rc = json_object_get_string_member(delta, "reasoning");
+
+					if (rc && *rc)
+					{
+						if (in_reasoning_io && !*in_reasoning_io)
+						{
+							*in_reasoning_io = TRUE;
+							result = g_strdup_printf("<think>%s", rc);
+						}
+						else
+						{
+							result = g_strdup(rc);
+						}
+					}
+					else if (json_object_has_member(delta, "content"))
+					{
+						const gchar *cnt = json_object_get_string_member(delta, "content");
+						if (cnt)
+						{
+							if (in_reasoning_io && *in_reasoning_io)
+							{
+								*in_reasoning_io = FALSE;
+								result = g_strdup_printf("</think>%s", cnt);
+							}
+							else
+							{
+								result = g_strdup(cnt);
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	g_object_unref(parser);
+	return result;
+}
+
+typedef struct {
+	AiStreamCallback callback;
+	gpointer user_data;
+	GCancellable *cancellable;
+	GDataInputStream *data_stream;
+	SoupMessage *msg;
+	gchar *provider;
+	gboolean in_reasoning;
+	guint http_status;
+	GString *error_accumulator;
+} StreamContext;
+
+static void free_stream_ctx(StreamContext *ctx)
+{
+	if (!ctx) return;
+	if (ctx->data_stream)
+	{
+		g_object_unref(ctx->data_stream);
+		ctx->data_stream = NULL;
+	}
+	if (ctx->msg)
+	{
+		g_object_unref(ctx->msg);
+		ctx->msg = NULL;
+	}
+	if (ctx->error_accumulator)
+	{
+		g_string_free(ctx->error_accumulator, TRUE);
+		ctx->error_accumulator = NULL;
+	}
+	g_free(ctx->provider);
+	g_free(ctx);
+}
+
+static void on_stream_line_ready(GObject *stream, GAsyncResult *result, gpointer user_data);
+
+static void on_stream_send_ready(GObject *session, GAsyncResult *result, gpointer user_data)
+{
+	StreamContext *ctx = (StreamContext *)user_data;
+	if (plugin_is_cleaning_up)
+	{
+		free_stream_ctx(ctx);
 		return;
 	}
 
-	if (url && msg)
+	GError *err = NULL;
+	GInputStream *stream = soup_session_send_finish(SOUP_SESSION(session), result, &err);
+	if (err)
 	{
-		DBG_FMT_LOG("sending request to AI server: %s", url);
-		AiRequestContext *ctx = g_new0(AiRequestContext, 1);
-		ctx->callback = callback;
-		ctx->user_data = user_data;
-		soup_session_send_and_read_async(soup_session, msg, G_PRIORITY_DEFAULT, NULL, on_ai_response_received, ctx);
-		g_free(url);
+		gboolean is_abort = g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+		if (ctx->callback)
+		{
+			if (is_abort)
+				ctx->callback(NULL, FALSE, TRUE, TRUE, ctx->user_data);
+			else if (g_error_matches(err, G_IO_ERROR, G_IO_ERROR_TIMED_OUT) ||
+			         (err->message && g_strstr_len(err->message, -1, "timed out")))
+			{
+				gchar *msg = g_strdup_printf("AI response timed out (exceeded %u seconds). "
+				                             "You can increase or disable the timeout in AI-Sidekick Preferences.",
+				                             socket_timeout);
+				ctx->callback(msg, FALSE, TRUE, FALSE, ctx->user_data);
+				g_free(msg);
+			}
+			else
+			{
+				ctx->callback(err->message, FALSE, TRUE, FALSE, ctx->user_data);
+			}
+		}
+		g_clear_error(&err);
+		free_stream_ctx(ctx);
+		return;
 	}
+
+	guint status = soup_message_get_status(ctx->msg);
+	if (status >= 400)
+	{
+		ctx->http_status = status;
+		ctx->error_accumulator = g_string_new("");
+	}
+
+	ctx->data_stream = g_data_input_stream_new(stream);
+	g_data_input_stream_set_newline_type(ctx->data_stream, G_DATA_STREAM_NEWLINE_TYPE_ANY);
+	g_object_unref(stream);
+
+	g_data_input_stream_read_line_async(ctx->data_stream, G_PRIORITY_DEFAULT,
+	                                    ctx->cancellable, on_stream_line_ready, ctx);
 }
 
-static void on_chat_ai_response(const gchar *response_text, gboolean is_error, gpointer user_data)
+static void on_stream_line_ready(GObject *stream, GAsyncResult *result, gpointer user_data)
 {
-	(void)user_data;
-	if (is_error)
-		chat_panel_append_message(response_text, "error-message");
-	else
-		chat_panel_append_message(response_text, "ai-message");
+	StreamContext *ctx = (StreamContext *)user_data;
+	if (plugin_is_cleaning_up)
+	{
+		free_stream_ctx(ctx);
+		return;
+	}
+
+	gsize length = 0;
+	GError *err = NULL;
+	gchar *line = g_data_input_stream_read_line_finish_utf8(G_DATA_INPUT_STREAM(stream), result, &length, &err);
+	if (err)
+	{
+		gboolean is_abort = g_error_matches(err, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+		if (ctx->callback)
+		{
+			if (is_abort)
+				ctx->callback(NULL, FALSE, TRUE, TRUE, ctx->user_data);
+			else if (g_error_matches(err, G_IO_ERROR, G_IO_ERROR_TIMED_OUT) ||
+			         (err->message && g_strstr_len(err->message, -1, "timed out")))
+			{
+				gchar *msg = g_strdup_printf("AI response timed out (exceeded %u seconds). "
+				                             "You can increase or disable the timeout in AI-Sidekick Preferences.",
+				                             socket_timeout);
+				ctx->callback(msg, FALSE, TRUE, FALSE, ctx->user_data);
+				g_free(msg);
+			}
+			else
+			{
+				ctx->callback(err->message, FALSE, TRUE, FALSE, ctx->user_data);
+			}
+		}
+		g_clear_error(&err);
+		free_stream_ctx(ctx);
+		return;
+	}
+
+	if (ctx->http_status >= 400)
+	{
+		if (line)
+		{
+			g_string_append(ctx->error_accumulator, line);
+			g_string_append_c(ctx->error_accumulator, '\n');
+			g_free(line);
+			g_data_input_stream_read_line_async(ctx->data_stream, G_PRIORITY_DEFAULT,
+			                                    ctx->cancellable, on_stream_line_ready, ctx);
+			return;
+		}
+		else
+		{
+			/* EOF on error stream: parse JSON error */
+			gchar *err_detail = NULL;
+			if (ctx->error_accumulator && ctx->error_accumulator->len > 0)
+			{
+				JsonParser *parser = json_parser_new();
+				if (json_parser_load_from_data(parser, ctx->error_accumulator->str, -1, NULL))
+				{
+					JsonNode *root = json_parser_get_root(parser);
+					if (root && JSON_NODE_HOLDS_OBJECT(root))
+					{
+						JsonObject *obj = json_node_get_object(root);
+						if (json_object_has_member(obj, "error"))
+						{
+							JsonObject *err_obj = json_object_get_object_member(obj, "error");
+							if (err_obj && json_object_has_member(err_obj, "message"))
+								err_detail = g_strdup(json_object_get_string_member(err_obj, "message"));
+						}
+						else if (json_object_has_member(obj, "message"))
+						{
+							err_detail = g_strdup(json_object_get_string_member(obj, "message"));
+						}
+					}
+				}
+				g_object_unref(parser);
+			}
+
+			const gchar *reason = soup_message_get_reason_phrase(ctx->msg);
+			gchar *final_err = NULL;
+			if (err_detail)
+			{
+				final_err = g_strdup_printf("HTTP %u (%s): %s", ctx->http_status,
+				                            reason ? reason : "Error", err_detail);
+				g_free(err_detail);
+			}
+			else
+			{
+				final_err = g_strdup_printf("HTTP %u (%s)", ctx->http_status,
+				                            reason ? reason : "Error");
+			}
+
+			if (ctx->callback)
+				ctx->callback(final_err, FALSE, TRUE, FALSE, ctx->user_data);
+			g_free(final_err);
+			free_stream_ctx(ctx);
+			return;
+		}
+	}
+
+	if (!line)
+	{
+		/* End of stream (EOF) */
+		if (ctx->in_reasoning)
+		{
+			ctx->in_reasoning = FALSE;
+			if (ctx->callback)
+				ctx->callback("</think>", FALSE, FALSE, FALSE, ctx->user_data);
+		}
+		if (ctx->callback)
+			ctx->callback(NULL, TRUE, FALSE, FALSE, ctx->user_data);
+		free_stream_ctx(ctx);
+		return;
+	}
+
+	const gchar *p = line;
+	while (*p == ' ' || *p == '\t') p++;
+
+	if (g_str_has_prefix(p, "data:"))
+	{
+		const gchar *data = p + 5;
+		while (*data == ' ') data++;
+
+		if (g_strcmp0(data, "[DONE]") == 0)
+		{
+			g_free(line);
+			if (ctx->in_reasoning)
+			{
+				ctx->in_reasoning = FALSE;
+				if (ctx->callback)
+					ctx->callback("</think>", FALSE, FALSE, FALSE, ctx->user_data);
+			}
+			if (ctx->callback)
+				ctx->callback(NULL, TRUE, FALSE, FALSE, ctx->user_data);
+			free_stream_ctx(ctx);
+			return;
+		}
+
+		gboolean is_err = FALSE;
+		gchar *token = parse_token_from_sse_json(ctx->provider, data, &ctx->in_reasoning, &is_err);
+		if (token)
+		{
+			if (ctx->callback)
+				ctx->callback(token, FALSE, is_err, FALSE, ctx->user_data);
+			g_free(token);
+			if (is_err)
+			{
+				g_free(line);
+				free_stream_ctx(ctx);
+				return;
+			}
+		}
+	}
+	else if (g_str_has_prefix(p, "{") && strstr(p, "\"error\""))
+	{
+		gchar *err_msg = NULL;
+		JsonParser *parser = json_parser_new();
+		if (json_parser_load_from_data(parser, p, -1, NULL))
+		{
+			JsonNode *root = json_parser_get_root(parser);
+			if (root && JSON_NODE_HOLDS_OBJECT(root))
+			{
+				JsonObject *obj = json_node_get_object(root);
+				if (json_object_has_member(obj, "error"))
+				{
+					JsonObject *err_obj = json_object_get_object_member(obj, "error");
+					if (json_object_has_member(err_obj, "message"))
+						err_msg = g_strdup(json_object_get_string_member(err_obj, "message"));
+				}
+			}
+		}
+		g_object_unref(parser);
+		if (ctx->callback)
+			ctx->callback(err_msg ? err_msg : "AI provider returned an error", FALSE, TRUE, FALSE, ctx->user_data);
+		g_free(err_msg);
+		g_free(line);
+		free_stream_ctx(ctx);
+		return;
+	}
+
+	g_free(line);
+
+	g_data_input_stream_read_line_async(ctx->data_stream, G_PRIORITY_DEFAULT,
+	                                    ctx->cancellable, on_stream_line_ready, ctx);
+}
+
+void ai_send_prompt_stream(const gchar *message, GCancellable *cancellable, AiStreamCallback callback, gpointer user_data)
+{
+	gchar *url = NULL;
+	SoupMessage *msg = build_ai_message(ai_provider, selected_model, api_key, openai_compatible_host, message, TRUE, &url);
+	if (!msg || !url)
+	{
+		if (callback)
+			callback("Please configure AI provider and model in Preferences first.", FALSE, TRUE, FALSE, user_data);
+		g_free(url);
+		return;
+	}
+
+	StreamContext *ctx = g_new0(StreamContext, 1);
+	ctx->callback = callback;
+	ctx->user_data = user_data;
+	ctx->cancellable = cancellable;
+	ctx->provider = g_strdup(ai_provider);
+	ctx->msg = g_object_ref(msg);
+
+	DBG_FMT_LOG("Streaming request to AI server: %s", url);
+	soup_session_send_async(soup_session, msg, G_PRIORITY_DEFAULT, cancellable, on_stream_send_ready, ctx);
+	g_free(url);
+}
+
+void ai_send_prompt(const gchar *message, AiResponseCallback callback, gpointer user_data)
+{
+	gchar *url = NULL;
+	SoupMessage *msg = build_ai_message(ai_provider, selected_model, api_key, openai_compatible_host, message, FALSE, &url);
+	if (!msg || !url)
+	{
+		if (callback)
+			callback("Please configure AI provider and model in Preferences first.", TRUE, user_data);
+		g_free(url);
+		return;
+	}
+
+	AiRequestContext *ctx = g_new0(AiRequestContext, 1);
+	ctx->callback = callback;
+	ctx->user_data = user_data;
+	DBG_FMT_LOG("Sending non-streaming request to AI server: %s", url);
+	soup_session_send_and_read_async(soup_session, msg, G_PRIORITY_DEFAULT, NULL, on_ai_response_received, ctx);
+	g_free(url);
 }
 
 void send_to_ai(const gchar *message)
 {
-	ai_send_prompt(message, on_chat_ai_response, NULL);
+	chat_panel_send_message(message);
 }
+

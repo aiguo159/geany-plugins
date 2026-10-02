@@ -26,8 +26,19 @@
 
 typedef void (*AiResponseCallback)(const gchar *response_text, gboolean is_error, gpointer user_data);
 
-/* Asynchronous prompt dispatcher with callback */
+/* Streaming chunk callback:
+ * chunk: new token or chunk (or error text if is_error is TRUE)
+ * is_done: TRUE when stream completed normally
+ * is_error: TRUE if an error occurred or request was aborted
+ * is_aborted: TRUE if aborted by user (GCancellable)
+ */
+typedef void (*AiStreamCallback)(const gchar *chunk, gboolean is_done, gboolean is_error, gboolean is_aborted, gpointer user_data);
+
+/* Asynchronous prompt dispatcher with callback (legacy non-streaming interface) */
 void ai_send_prompt(const gchar *message, AiResponseCallback callback, gpointer user_data);
+
+/* Streaming prompt dispatcher with GCancellable */
+void ai_send_prompt_stream(const gchar *message, GCancellable *cancellable, AiStreamCallback callback, gpointer user_data);
 
 /* Direct convenience function that forwards response to chat panel */
 void send_to_ai(const gchar *message);

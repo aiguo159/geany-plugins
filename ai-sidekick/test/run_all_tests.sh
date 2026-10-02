@@ -58,6 +58,7 @@ run_test "integration/test_improvements" "ModelSelector Popup & Close Button (in
 run_test "integration/test_provider_switch" "Provider Switching & Model Isolation (integration)"
 run_test "integration/test_cancel" "Preferences Dialog Cancel Safety (integration)"
 run_test "integration/test_theme_switching" "Theme Switching & Dynamic Display Reload (integration)"
+run_test "integration/test_streaming_queue" "Streaming Response, Queue & Interactive Controls (integration)"
 
 echo "======================================================================"
 echo "                         Test Results Summary"
