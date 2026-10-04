@@ -1,0 +1,495 @@
+/*
+ *      test_gtk_viewer_and_export.c
+ *
+ *      Integration & unit test for pure GTK message viewer, Pango markdown converter,
+ *      math detection, and standalone HTML export from ai_sidekick.so.
+ */
+
+#include <stdio.h>
+#include <string.h>
+#include <glib.h>
+#include <gmodule.h>
+#include <gtk/gtk.h>
+#include "../../src/ai_sidekick_viewer.h"
+#include "../../src/ai_sidekick_db.h"
+
+typedef gboolean (*AiHasMathFunc)(const gchar *);
+typedef gchar *(*AiMarkdownToPangoFunc)(const gchar *);
+typedef gchar *(*AiRenderHtmlDocFunc)(const gchar *, const gchar *);
+typedef gchar *(*AiRenderHtmlConvFunc)(GList *, const gchar *);
+typedef gchar *(*AiNormalizeMathDelimitersFunc)(const gchar *);
+typedef gchar *(*AiNormalizeThoughtMathFunc)(const gchar *);
+typedef gchar *(*AiRenderMarkdownConvFunc)(GList *, const gchar *);
+typedef AiSidekickViewer *(*AiViewerGtkGetFunc)(void);
+
+static AiHasMathFunc fn_has_math = NULL;
+static AiMarkdownToPangoFunc fn_markdown_to_pango = NULL;
+static AiRenderHtmlDocFunc fn_render_html_doc = NULL;
+static AiRenderHtmlConvFunc fn_render_html_conv = NULL;
+static AiNormalizeMathDelimitersFunc fn_normalize_math = NULL;
+static AiNormalizeThoughtMathFunc fn_normalize_thought_math = NULL;
+static AiRenderMarkdownConvFunc fn_render_markdown_conv = NULL;
+static AiViewerGtkGetFunc fn_viewer_gtk_get = NULL;
+
+static void init_symbols(void)
+{
+	const char *paths[] = {
+		g_getenv("AI_SIDEKICK_SO"),
+		"/opt/lib/geany/ai_sidekick.so",
+		"../src/.libs/ai_sidekick.so",
+		"src/.libs/ai_sidekick.so",
+		NULL
+	};
+	GModule *mod = NULL;
+	for (int i = 0; i < (int)(sizeof(paths) / sizeof(paths[0])); i++)
+	{
+		if (!paths[i] || !*paths[i])
+			continue;
+		mod = g_module_open(paths[i], G_MODULE_BIND_LOCAL);
+		if (mod)
+			break;
+	}
+	if (!mod)
+	{
+		fprintf(stderr, "Failed to load ai_sidekick.so: %s\n", g_module_error());
+		exit(1);
+	}
+
+	g_assert_true(g_module_symbol(mod, "ai_sidekick_has_math", (gpointer *)&fn_has_math));
+	g_assert_true(g_module_symbol(mod, "ai_sidekick_markdown_to_pango", (gpointer *)&fn_markdown_to_pango));
+	g_assert_true(g_module_symbol(mod, "ai_sidekick_render_html_document", (gpointer *)&fn_render_html_doc));
+	g_assert_true(g_module_symbol(mod, "ai_sidekick_render_html_conversation", (gpointer *)&fn_render_html_conv));
+	g_assert_true(g_module_symbol(mod, "ai_sidekick_normalize_math_delimiters", (gpointer *)&fn_normalize_math));
+	g_assert_true(g_module_symbol(mod, "ai_sidekick_normalize_thought_math", (gpointer *)&fn_normalize_thought_math));
+	g_assert_true(g_module_symbol(mod, "ai_sidekick_render_markdown_conversation", (gpointer *)&fn_render_markdown_conv));
+	g_assert_true(g_module_symbol(mod, "ai_sidekick_viewer_gtk_get", (gpointer *)&fn_viewer_gtk_get));
+}
+
+static void test_math_detection(void)
+{
+	/* Display math */
+	g_assert_true(fn_has_math("Check this formula: $$\\int_0^1 x^2 dx = \\frac{1}{3}$$"));
+	g_assert_true(fn_has_math("\\[ f(x) = x^2 \\]"));
+	g_assert_true(fn_has_math("\\( a + b = c \\)"));
+
+	/* Inline math */
+	g_assert_true(fn_has_math("We know that $E = mc^2$ holds true."));
+
+	/* Currency should NOT trigger math detection */
+	g_assert_false(fn_has_math("This costs $100 today."));
+	g_assert_false(fn_has_math("Range is between $10 and $20."));
+	g_assert_false(fn_has_math(""));
+	g_assert_false(fn_has_math(NULL));
+	g_assert_false(fn_has_math("Normal text without any dollar signs."));
+}
+
+static void test_pango_markdown_conversion(void)
+{
+	/* Bold and italic */
+	gchar *res = fn_markdown_to_pango("**bold text** and *italic text*");
+	g_assert_nonnull(res);
+	g_assert_nonnull(strstr(res, "<b>bold text</b>"));
+	g_assert_nonnull(strstr(res, "<i>italic text</i>"));
+	g_free(res);
+
+	/* Inline code */
+	res = fn_markdown_to_pango("Run `git status` now");
+	g_assert_nonnull(res);
+	g_assert_nonnull(strstr(res, "<tt>"));
+	g_assert_nonnull(strstr(res, "git status"));
+	g_free(res);
+
+	/* Headings */
+	res = fn_markdown_to_pango("# Top Header\nSome regular text.");
+	g_assert_nonnull(res);
+	g_assert_nonnull(strstr(res, "size=\"x-large\" weight=\"bold\">Top Header</span>"));
+	g_free(res);
+
+	/* Link */
+	res = fn_markdown_to_pango("Visit [Geany](https://www.geany.org)");
+	g_assert_nonnull(res);
+	g_assert_nonnull(strstr(res, "<a href=\"https://www.geany.org\">Geany</a>"));
+	g_free(res);
+
+	/* HTML entity escaping */
+	res = fn_markdown_to_pango("if (a < b && c > d)");
+	g_assert_nonnull(res);
+	g_assert_nonnull(strstr(res, "&lt;"));
+	g_assert_nonnull(strstr(res, "&gt;"));
+	g_assert_nonnull(strstr(res, "&amp;&amp;"));
+	g_free(res);
+}
+
+static void test_math_normalization(void)
+{
+	/* Display math \[ ... \] -> $$ ... $$ */
+	gchar *norm1 = fn_normalize_math("Here is \\[ f(x) = \\int_0^1 x^2 dx \\] equation.");
+	g_assert_nonnull(norm1);
+	g_assert_cmpstr(norm1, ==, "Here is $$ f(x) = \\int_0^1 x^2 dx $$ equation.");
+	g_free(norm1);
+
+	/* Inline math \( ... \) and \' ... \' -> $ ... $ */
+	gchar *norm2 = fn_normalize_math("Given \\( a^2 + b^2 = c^2 \\) and \\' x > 0 \\' are true.");
+	g_assert_nonnull(norm2);
+	g_assert_cmpstr(norm2, ==, "Given $ a^2 + b^2 = c^2 $ and $ x > 0 $ are true.");
+	g_free(norm2);
+
+	/* Code block protection: equations inside code fence must remain untouched */
+	const gchar *code_md =
+		"Normal math: \\[ E=mc^2 \\]\n"
+		"```c\n"
+		"// Code must NOT be converted\n"
+		"char arr\\[10\\];\n"
+		"```\n"
+		"Another inline: \\( \\alpha + \\beta \\)";
+	gchar *norm3 = fn_normalize_math(code_md);
+	g_assert_nonnull(norm3);
+	g_assert_nonnull(strstr(norm3, "Normal math: $$ E=mc^2 $$"));
+	g_assert_nonnull(strstr(norm3, "char arr\\[10\\];"));
+	g_assert_nonnull(strstr(norm3, "Another inline: $ \\alpha + \\beta $"));
+	g_free(norm3);
+
+	/* Empty or null strings */
+	gchar *norm_empty = fn_normalize_math("");
+	g_assert_cmpstr(norm_empty, ==, "");
+	g_free(norm_empty);
+
+	gchar *norm_null = fn_normalize_math(NULL);
+	g_assert_cmpstr(norm_null, ==, "");
+	g_free(norm_null);
+}
+
+static void test_html_document_render(void)
+{
+	const gchar *md =
+		"# Title\n"
+		"<think>Step 1: identify formula\nStep 2: substitute coefficients</think>\n"
+		"Here is a formula:\n"
+		"$$x = \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}$$\n";
+	gchar *html = fn_render_html_doc(md, "Quadratic Formula");
+	g_assert_nonnull(html);
+	g_assert_nonnull(strstr(html, "<!DOCTYPE html>"));
+	g_assert_nonnull(strstr(html, "MathJax"));
+	g_assert_nonnull(strstr(html, "Quadratic Formula"));
+	g_assert_nonnull(strstr(html, "AI-Sidekick View"));
+	/* Collapsible think block in HTML */
+	g_assert_nonnull(strstr(html, "<details class=\"thinking-block\">"));
+	g_assert_nonnull(strstr(html, "<summary>🧠 Thinking Process</summary>"));
+	g_assert_nonnull(strstr(html, "<div class=\"thinking-content\">Step 1: identify formula\nStep 2: substitute coefficients</div>"));
+	/* Test single message with think block and boxed equation (user's exact case) */
+	const gchar *msg_case =
+		"<think>We need answer math: minimum of q</think>\n"
+		"The answer is:\n\n"
+		"$$\\boxed{-\\frac{5}{4}}$$\n";
+	gchar *html2 = fn_render_html_doc(msg_case, "Message Preview");
+	g_assert_nonnull(html2);
+	/* Must NOT have stray $$ before <details> or duplicate $$ delimiter */
+	g_assert_null(strstr(html2, "$$<details"));
+	g_assert_null(strstr(html2, "<p>$$<details"));
+	g_assert_null(strstr(html2, "$$\n$$"));
+	g_free(html2);
+
+	g_free(html);
+}
+
+static void test_html_conversation_render(void)
+{
+	AIMessageInfo m1 = {0};
+	m1.id = 1;
+	m1.role = AI_ROLE_USER;
+	m1.content = "What is the quadratic formula?";
+	m1.first_timestamp = 1775000000000LL;
+	m1.status = AI_MESSAGE_STATUS_COMPLETED;
+
+	AIMessageInfo m2 = {0};
+	m2.id = 2;
+	m2.role = AI_ROLE_ASSISTANT;
+	m2.content = "<think>Recalling algebra</think>The quadratic formula is $$x = \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}$$.";
+	m2.first_timestamp = 1775000001000LL;
+	m2.second_timestamp = 1775000016000LL;
+	m2.status = AI_MESSAGE_STATUS_COMPLETED;
+
+	GList *list = NULL;
+	list = g_list_append(list, &m1);
+	list = g_list_append(list, &m2);
+
+	gchar *html = fn_render_html_conv(list, "Algebra Chat");
+	g_list_free(list);
+
+	g_assert_nonnull(html);
+	g_assert_nonnull(strstr(html, "<article data-role=\"user\" id=\"msg-1\">"));
+	g_assert_nonnull(strstr(html, "<article data-role=\"ai\" id=\"msg-2\">"));
+	g_assert_nonnull(strstr(html, "+15s"));
+	g_assert_nonnull(strstr(html, "<details class=\"thinking-block\">"));
+	g_assert_nonnull(strstr(html, "MathJax"));
+	g_assert_nonnull(strstr(html, "Algebra Chat"));
+
+	g_free(html);
+}
+
+static void test_gtk_viewer_lifecycle(void)
+{
+	AiSidekickViewer *viewer = fn_viewer_gtk_get();
+	g_assert_nonnull(viewer);
+	g_assert_cmpstr(viewer->name, ==, "gtk-native");
+
+	GtkWidget *widget = viewer->create_widget();
+	g_assert_nonnull(widget);
+	g_assert_true(GTK_IS_SCROLLED_WINDOW(widget));
+
+	/* Append user message */
+	viewer->append_user_message("u_1", "Hello assistant, write a python function and math equation", FALSE, "12:00 PM");
+
+	/* Append AI placeholder */
+	viewer->append_ai_placeholder("a_1", "12:01 PM");
+
+	/* Stream updates */
+	viewer->update_ai_stream("a_1", "Sure, here is code:\n", "Sure, here is code:\n");
+	viewer->update_ai_stream("a_1", "```python\ndef square(x):\n    return x*x\n```",
+	                         "Sure, here is code:\n```python\ndef square(x):\n    return x*x\n```\nAnd math:\n$$f(x) = x^2$$\n");
+
+	/* Finalize message with thinking block and math */
+	viewer->finalize_ai_message("a_1", "<think>I need to solve x^2 = 4</think>Sure, here is code:\n```python\ndef square(x):\n    return x*x\n```\nAnd math:\n$$f(x) = x^2$$\n", FALSE);
+
+	/* Test in-place timestamp update */
+	if (viewer->update_message_timestamp)
+		viewer->update_message_timestamp("a_1", "12:01 PM +15s");
+
+	/* Verify math block frame margins (half-line height = 6px before and after) */
+	GtkWidget *vchild = gtk_bin_get_child(GTK_BIN(widget));
+	GtkWidget *vlist = GTK_IS_VIEWPORT(vchild) ? gtk_bin_get_child(GTK_BIN(vchild)) : vchild;
+	GList *rows = gtk_container_get_children(GTK_CONTAINER(vlist));
+	GtkWidget *row_a1 = GTK_WIDGET(g_list_nth_data(rows, 1));
+	g_assert_nonnull(row_a1);
+	GtkWidget *content_box = (GtkWidget *)g_object_get_data(G_OBJECT(row_a1), "content-box");
+	g_assert_nonnull(content_box);
+	GList *c_children = gtk_container_get_children(GTK_CONTAINER(content_box));
+	gboolean found_math_frame = FALSE;
+	for (GList *iter = c_children; iter != NULL; iter = iter->next)
+	{
+		GtkWidget *cw = GTK_WIDGET(iter->data);
+		if (GTK_IS_FRAME(cw) && gtk_style_context_has_class(gtk_widget_get_style_context(cw), "ai-sidekick-math-block"))
+		{
+			g_assert_cmpint(gtk_widget_get_margin_top(cw), ==, 6);
+			g_assert_cmpint(gtk_widget_get_margin_bottom(cw), ==, 6);
+			found_math_frame = TRUE;
+		}
+	}
+	g_list_free(c_children);
+	g_list_free(rows);
+	g_assert_true(found_math_frame);
+
+	/* Clean up */
+	viewer->clear();
+	viewer->destroy();
+}
+
+static void test_gtk_viewer_queued_response_placement(void)
+{
+	AiSidekickViewer *viewer = fn_viewer_gtk_get();
+	g_assert_nonnull(viewer);
+
+	GtkWidget *widget = viewer->create_widget();
+	g_assert_nonnull(widget);
+
+	/* 1. First request u_1 and response a_1 */
+	viewer->append_user_message("u_1", "First request", FALSE, "10:20pm");
+	viewer->append_ai_placeholder("a_1", "10:20pm");
+	viewer->finalize_ai_message("a_1", "First response", FALSE);
+
+	/* 2. User queues second request u_2 and third request u_3 */
+	viewer->append_user_message("u_2", "Second request (queued)", TRUE, "10:21pm");
+	viewer->append_user_message("u_3", "Third request (queued)", TRUE, "10:22pm");
+
+	/* 3. Dispatch second request: append AI placeholder a_2 */
+	viewer->append_ai_placeholder("a_2", "10:23pm");
+
+	/* Get the list box child rows */
+	GtkWidget *child = gtk_bin_get_child(GTK_BIN(widget));
+	GtkWidget *list_box = GTK_IS_VIEWPORT(child) ? gtk_bin_get_child(GTK_BIN(child)) : child;
+	GList *children = gtk_container_get_children(GTK_CONTAINER(list_box));
+	g_assert_cmpint(g_list_length(children), ==, 5);
+
+	/*
+	 * Verify row ordering:
+	 * Index 0: u_1
+	 * Index 1: a_1
+	 * Index 2: u_2
+	 * Index 3: a_2 (AI response MUST appear right after u_2, BEFORE u_3!)
+	 * Index 4: u_3
+	 */
+	GtkListBoxRow *row0 = GTK_LIST_BOX_ROW(g_list_nth_data(children, 0));
+	GtkListBoxRow *row1 = GTK_LIST_BOX_ROW(g_list_nth_data(children, 1));
+	GtkListBoxRow *row2 = GTK_LIST_BOX_ROW(g_list_nth_data(children, 2));
+	GtkListBoxRow *row3 = GTK_LIST_BOX_ROW(g_list_nth_data(children, 3));
+	GtkListBoxRow *row4 = GTK_LIST_BOX_ROW(g_list_nth_data(children, 4));
+
+	g_assert_cmpint(gtk_list_box_row_get_index(row0), ==, 0);
+	g_assert_cmpint(gtk_list_box_row_get_index(row1), ==, 1);
+	g_assert_cmpint(gtk_list_box_row_get_index(row2), ==, 2);
+	g_assert_cmpint(gtk_list_box_row_get_index(row3), ==, 3);
+	g_assert_cmpint(gtk_list_box_row_get_index(row4), ==, 4);
+
+	/* Now dispatch u_3: a_3 must be placed at index 5 (after u_3) */
+	viewer->append_ai_placeholder("a_3", "10:24pm");
+	g_list_free(children);
+
+	children = gtk_container_get_children(GTK_CONTAINER(list_box));
+	g_assert_cmpint(g_list_length(children), ==, 6);
+	GtkListBoxRow *row5 = GTK_LIST_BOX_ROW(g_list_nth_data(children, 5));
+	g_assert_cmpint(gtk_list_box_row_get_index(row5), ==, 5);
+	g_list_free(children);
+
+	viewer->clear();
+	viewer->destroy();
+}
+
+static void test_thought_math_normalization(void)
+{
+	/* Plain thought text without math */
+	gchar *res = fn_normalize_thought_math("Let's analyze the problem step by step.");
+	g_assert_cmpstr(res, ==, "Let's analyze the problem step by step.");
+	g_free(res);
+
+	/* Thought process with LaTeX command */
+	res = fn_normalize_thought_math("We calculate \\frac{1}{2} + \\frac{1}{4}");
+	g_assert_nonnull(strstr(res, "$\\frac{1}{2} + \\frac{1}{4}$"));
+	g_free(res);
+
+	/* Thought process with \\boxed{...} */
+	res = fn_normalize_thought_math("Final check: \\boxed{-\\frac{5}{4}}.");
+	g_assert_nonnull(strstr(res, "$$\\boxed{-\\frac{5}{4}}$$"));
+	g_free(res);
+
+	/* Full think block normalization in normalize_math_delimiters */
+	gchar *full = fn_normalize_math("<think>Let's find \\sqrt{x} and \\boxed{42}</think>The answer is 42.");
+	g_assert_nonnull(strstr(full, "$\\sqrt{x}$"));
+	g_assert_nonnull(strstr(full, "$$\\boxed{42}$$"));
+	g_assert_nonnull(strstr(full, "The answer is 42."));
+	g_free(full);
+}
+
+static void test_markdown_conversation_render(void)
+{
+	GList *messages = NULL;
+	AIMessageInfo m1 = {
+		.id = 1,
+		.role = AI_ROLE_USER,
+		.content = "What is 2+2?",
+		.first_timestamp = 1770000000,
+		.second_timestamp = 0,
+		.status = AI_MESSAGE_STATUS_SENT
+	};
+	AIMessageInfo m2 = {
+		.id = 2,
+		.role = AI_ROLE_ASSISTANT,
+		.content = "<think>2+2=4</think>It is 4.",
+		.first_timestamp = 1770000001,
+		.second_timestamp = 1770000003,
+		.status = AI_MESSAGE_STATUS_SENT
+	};
+	messages = g_list_append(messages, &m1);
+	messages = g_list_append(messages, &m2);
+
+	gchar *md = fn_render_markdown_conv(messages, "Test Session");
+	g_assert_nonnull(md);
+	g_assert_nonnull(strstr(md, "# Test Session"));
+	g_assert_nonnull(strstr(md, "## You"));
+	g_assert_nonnull(strstr(md, "What is 2+2?"));
+	g_assert_nonnull(strstr(md, "## AI Assistant"));
+	g_assert_nonnull(strstr(md, "It is 4."));
+	g_free(md);
+	g_list_free(messages);
+}
+
+static void test_gtk_viewer_copy_buttons_and_hide_thoughts(void)
+{
+	AiSidekickViewer *viewer = fn_viewer_gtk_get();
+	g_assert_nonnull(viewer);
+	g_assert_nonnull(viewer->create_widget);
+	g_assert_nonnull(viewer->set_hide_thoughts);
+
+	GtkWidget *widget = viewer->create_widget();
+	g_assert_nonnull(widget);
+
+	/* Append user message */
+	viewer->append_user_message("u_1", "Hello AI!", FALSE, "10:00:00pm");
+
+	/* Append AI message with thoughts */
+	viewer->append_ai_placeholder("a_1", "10:00:02pm");
+	viewer->finalize_ai_message("a_1", "<think>Evaluating greeting...</think>Hello there!", FALSE);
+
+	/* Get list box */
+	GtkWidget *child = gtk_bin_get_child(GTK_BIN(widget));
+	GtkWidget *list_box = GTK_IS_VIEWPORT(child) ? gtk_bin_get_child(GTK_BIN(child)) : child;
+	GList *rows = gtk_container_get_children(GTK_CONTAINER(list_box));
+	g_assert_cmpint(g_list_length(rows), ==, 2);
+
+	/* Inspect user row header */
+	GtkWidget *user_row = GTK_WIDGET(rows->data);
+	GtkWidget *u_hdr = (GtkWidget *)g_object_get_data(G_OBJECT(user_row), "header-box");
+	g_assert_nonnull(u_hdr);
+	GList *u_hdr_children = gtk_container_get_children(GTK_CONTAINER(u_hdr));
+	gboolean found_u_copy = FALSE;
+	for (GList *l = u_hdr_children; l != NULL; l = l->next)
+	{
+		if (GTK_IS_BUTTON(l->data))
+		{
+			const gchar *lbl = gtk_button_get_label(GTK_BUTTON(l->data));
+			if (lbl && strcmp(lbl, "Copy") == 0)
+				found_u_copy = TRUE;
+		}
+	}
+	g_list_free(u_hdr_children);
+	g_assert_true(found_u_copy);
+
+	/* Inspect AI row header */
+	GtkWidget *ai_row = GTK_WIDGET(rows->next->data);
+	GtkWidget *a_hdr = (GtkWidget *)g_object_get_data(G_OBJECT(ai_row), "header-box");
+	g_assert_nonnull(a_hdr);
+	GList *a_hdr_children = gtk_container_get_children(GTK_CONTAINER(a_hdr));
+	gboolean found_a_copy = FALSE;
+	gboolean found_a_copy_thoughts = FALSE;
+	for (GList *l = a_hdr_children; l != NULL; l = l->next)
+	{
+		if (GTK_IS_BUTTON(l->data))
+		{
+			const gchar *lbl = gtk_button_get_label(GTK_BUTTON(l->data));
+			if (lbl && strcmp(lbl, "Copy") == 0)
+				found_a_copy = TRUE;
+			if (lbl && strcmp(lbl, "Copy Thoughts") == 0)
+				found_a_copy_thoughts = TRUE;
+		}
+	}
+	g_list_free(a_hdr_children);
+	g_assert_true(found_a_copy);
+	g_assert_true(found_a_copy_thoughts);
+
+	/* Test hide thoughts toggling */
+	viewer->set_hide_thoughts(TRUE);
+	viewer->set_hide_thoughts(FALSE);
+
+	g_list_free(rows);
+	viewer->clear();
+	viewer->destroy();
+}
+
+int main(int argc, char *argv[])
+{
+	gtk_init(&argc, &argv);
+	init_symbols();
+	g_test_init(&argc, &argv, NULL);
+
+	g_test_add_func("/gtk_viewer/math_detection", test_math_detection);
+	g_test_add_func("/gtk_viewer/math_normalization", test_math_normalization);
+	g_test_add_func("/gtk_viewer/thought_math_normalization", test_thought_math_normalization);
+	g_test_add_func("/gtk_viewer/pango_markdown", test_pango_markdown_conversion);
+	g_test_add_func("/gtk_viewer/html_document_render", test_html_document_render);
+	g_test_add_func("/gtk_viewer/html_conversation_render", test_html_conversation_render);
+	g_test_add_func("/gtk_viewer/markdown_conversation_render", test_markdown_conversation_render);
+	g_test_add_func("/gtk_viewer/lifecycle", test_gtk_viewer_lifecycle);
+	g_test_add_func("/gtk_viewer/queued_response_placement", test_gtk_viewer_queued_response_placement);
+	g_test_add_func("/gtk_viewer/copy_buttons_and_hide_thoughts", test_gtk_viewer_copy_buttons_and_hide_thoughts);
+
+	return g_test_run();
+}

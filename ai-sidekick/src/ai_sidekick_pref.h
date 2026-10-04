@@ -24,6 +24,7 @@
 
 #include <gtk/gtk.h>
 #include <glib.h>
+#include "ai_sidekick_provider.h"
 
 /* Configuration variables */
 extern gchar *config_file;
@@ -35,7 +36,13 @@ extern gchar *css_theme;
 extern gchar *custom_theme_file;
 extern gchar *last_system_theme;
 extern guint socket_timeout;
-extern gboolean show_in_editor;
+extern guint max_response_kb;
+extern guint max_tokens;
+extern gboolean reload_last_conversation;
+extern gboolean highlight_math_blocks;
+extern gchar *message_font;
+extern gchar *thought_font;
+extern gchar *math_font;
 extern gint model_dropdown_max_items;
 
 /* Configuration functions */

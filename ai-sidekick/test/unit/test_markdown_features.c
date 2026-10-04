@@ -15,14 +15,17 @@ static gchar* professional_markdown_to_html(const gchar *markdown_text)
 	if (!real_markdown_to_html)
 	{
 		const char *paths[] = {
+			g_getenv("AI_SIDEKICK_SO"),
+			"/opt/lib/geany/ai_sidekick.so",
 			"../src/.libs/ai_sidekick.so",
 			"src/.libs/ai_sidekick.so",
-			"/opt/lib/geany/ai_sidekick.so",
 			NULL
 		};
 		GModule *mod = NULL;
-		for (int i = 0; paths[i] != NULL; i++)
+		for (int i = 0; i < (int)(sizeof(paths) / sizeof(paths[0])); i++)
 		{
+			if (!paths[i] || !*paths[i])
+				continue;
 			mod = g_module_open(paths[i], G_MODULE_BIND_LOCAL);
 			if (mod)
 				break;
@@ -91,6 +94,20 @@ int main(void)
 	g_assert(strstr(result3, "<blockquote>") != NULL);
 	g_assert(strstr(result3, "<pre><code>") != NULL);
 	g_free(result3);
+
+	/* Test 4: Collapsible thinking block */
+	const char* test4 =
+		"<think>Step 1: Check inputs\nStep 2: Return optimized result</think>\n"
+		"Here is the final answer:\n"
+		"```c\nreturn 42;\n```";
+	gchar* result4 = professional_markdown_to_html(test4);
+	printf("✅ Test 4 - Collapsible Thinking Block:\n");
+	printf("Output:\n%s\n\n", result4);
+	g_assert(strstr(result4, "<details class=\"thinking-block\">") != NULL);
+	g_assert(strstr(result4, "<summary>🧠 Thinking Process</summary>") != NULL);
+	g_assert(strstr(result4, "<div class=\"thinking-content\">") != NULL);
+	g_assert(strstr(result4, "Step 1: Check inputs") != NULL);
+	g_free(result4);
 
 	printf("🎉 All markdown feature tests passed successfully!\n");
 	return 0;

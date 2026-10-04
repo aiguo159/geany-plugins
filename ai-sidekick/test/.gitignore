@@ -1,10 +1,15 @@
 unit/test_markdown_features
 unit/test_mathjax
+unit/test_db_sessions
+unit/test_gtk_viewer_and_export
 integration/test_modular_split
 integration/test_improvements
 integration/test_provider_switch
 integration/test_cancel
 integration/test_theme_switching
-unit/test_db_sessions
+integration/test_streaming_queue
+integration/test_rich_viewer_fallback
+build/
 *.o
 *.lo
+!Makefile

@@ -32,7 +32,13 @@ gchar *css_theme = NULL;
 gchar *custom_theme_file = NULL;
 gchar *last_system_theme = NULL;
 guint socket_timeout = 300;
-gboolean show_in_editor = FALSE;
+guint max_response_kb = 2048;
+guint max_tokens = 8192;
+gboolean reload_last_conversation = TRUE;
+gboolean highlight_math_blocks = TRUE;
+gchar *message_font = NULL;
+gchar *thought_font = NULL;
+gchar *math_font = NULL;
 gint model_dropdown_max_items = 25;
 
 typedef struct {
@@ -42,6 +48,7 @@ typedef struct {
 	GtkWidget *popup;           /* GtkWindow(GTK_WINDOW_POPUP) */
 	GtkWidget *pop_box;         /* GtkBox inside popup */
 	GtkWidget *search_entry;    /* GtkSearchEntry */
+	GtkWidget *refresh_button;  /* GtkButton to refresh models */
 	GtkWidget *close_button;    /* GtkButton 'X' to close popup */
 	GtkWidget *scrolled_window; /* GtkScrolledWindow */
 	GtkWidget *list_box;        /* GtkListBox */
@@ -53,17 +60,20 @@ typedef struct {
 static struct
 {
 	GtkWidget *provider_combo;
-	GtkWidget *api_key_entry;
-	GtkWidget *openai_compatible_host_entry;
-	GtkWidget *check_button;
-	GtkWidget *status_icon;
+	GtkWidget *add_button;
+	GtkWidget *manage_button;
 	ModelSelector *model_selector;
 	GtkWidget *timeout_spin;
-	GtkWidget *show_in_editor_check;
+	GtkWidget *max_response_spin;
+	GtkWidget *highlight_math_blocks_check;
+	GtkWidget *reload_last_conv_check;
+	GtkWidget *message_font_button;
+	GtkWidget *thought_font_button;
+	GtkWidget *math_font_button;
 	GtkWidget *theme_combo;
 	GtkWidget *custom_theme_chooser;
 	gchar     *current_provider;
-	GHashTable *dialog_api_keys;
+	gint       prev_valid_provider_idx;
 }
 config_widgets;
 
@@ -78,6 +88,7 @@ static void on_model_row_activated(GtkListBox *box, GtkListBoxRow *row, gpointer
 static void on_model_button_toggled(GtkToggleButton *button, gpointer user_data);
 static void model_selector_update_height(ModelSelector *sel);
 static void on_model_selector_destroy(GtkWidget *widget, gpointer user_data);
+static void model_selector_clear(ModelSelector *sel);
 static void model_selector_add_model(ModelSelector *sel, const gchar *model_id);
 static gboolean model_selector_has_model(ModelSelector *sel, const gchar *model_id);
 static void on_model_close_button_clicked(GtkButton *btn, gpointer user_data);
@@ -119,12 +130,9 @@ gchar *get_provider_api_key(const gchar *provider)
 	if (!provider || !*provider)
 		return g_strdup("");
 
-	if (config_widgets.dialog_api_keys)
-	{
-		const gchar *val = g_hash_table_lookup(config_widgets.dialog_api_keys, provider);
-		if (val)
-			return g_strdup(val);
-	}
+	AIProviderConfig *p = ai_provider_find_by_name(provider);
+	if (p && p->api_key && *p->api_key)
+		return g_strdup(p->api_key);
 
 	if (config_file)
 	{
@@ -154,6 +162,13 @@ void save_provider_api_key(const gchar *provider, const gchar *key)
 	if (!config_file || !provider || !*provider)
 		return;
 
+	AIProviderConfig *p = ai_provider_find_by_name(provider);
+	if (p)
+	{
+		g_free(p->api_key);
+		p->api_key = g_strdup(key ? key : "");
+	}
+
 	GKeyFile *config = g_key_file_new();
 	g_key_file_load_from_file(config, config_file, G_KEY_FILE_NONE, NULL);
 
@@ -169,6 +184,8 @@ void save_provider_api_key(const gchar *provider, const gchar *key)
 		g_free(api_key);
 		api_key = g_strdup(key ? key : "");
 	}
+
+	ai_providers_save(config);
 
 	gchar *dir = g_path_get_dirname(config_file);
 	g_mkdir_with_parents(dir, 0755);
@@ -417,6 +434,109 @@ static void on_model_close_button_clicked(GtkButton *btn, gpointer user_data)
 	{
 		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(sel->button), FALSE);
 	}
+}
+
+static void on_model_refresh_done(gboolean success, const gchar *err_msg, GList *models, gpointer user_data)
+{
+	ModelSelector *sel = (ModelSelector*)user_data;
+	if (sel && sel->refresh_button)
+		gtk_widget_set_sensitive(sel->refresh_button, TRUE);
+
+	const gchar *cur_pname = config_widgets.current_provider ?
+		config_widgets.current_provider : ai_provider;
+	AIProviderConfig *prov = ai_provider_find_by_name(cur_pname);
+	if (!prov)
+		return;
+
+	if (success && models)
+	{
+		prov->check_passed = TRUE;
+		GList *old_models = prov->models;
+
+		/* Automatically allow newly found models */
+		for (GList *l = models; l != NULL; l = l->next)
+		{
+			const gchar *m = (const gchar *)l->data;
+			gboolean was_known = (g_list_find_custom(old_models, m, (GCompareFunc)g_strcmp0) != NULL);
+			if (!was_known)
+			{
+				if (!g_list_find_custom(prov->allowed_models, m, (GCompareFunc)g_strcmp0))
+				{
+					prov->allowed_models = g_list_append(prov->allowed_models, g_strdup(m));
+				}
+			}
+		}
+
+		prov->models = copy_string_list(models);
+		if (old_models)
+			g_list_free_full(old_models, g_free);
+
+		if (!prov->allowed_models)
+			prov->allowed_models = copy_string_list(prov->models);
+
+		/* Re-populate model selector */
+		if (sel)
+		{
+			gchar *prev_sel = g_strdup(model_selector_get_active_model(sel));
+			model_selector_clear(sel);
+			for (GList *l = prov->allowed_models; l != NULL; l = l->next)
+			{
+				const gchar *m = (const gchar *)l->data;
+				if (m && *m)
+					model_selector_add_model(sel, m);
+			}
+
+			if (prev_sel && *prev_sel && model_selector_has_model(sel, prev_sel))
+			{
+				model_selector_set_active_model(sel, prev_sel);
+			}
+			else if (prov->allowed_models)
+			{
+				model_selector_set_active_model(sel, (const gchar *)prov->allowed_models->data);
+				g_free(prov->selected_model);
+				prov->selected_model = g_strdup((const gchar *)prov->allowed_models->data);
+			}
+			g_free(prev_sel);
+			model_selector_update_height(sel);
+		}
+
+		save_config();
+	}
+	else
+	{
+		prov->check_passed = FALSE;
+		GtkWidget *toplevel = (sel && sel->popup) ? gtk_widget_get_toplevel(sel->popup) : NULL;
+		GtkWidget *warn = gtk_message_dialog_new(GTK_IS_WINDOW(toplevel) ? GTK_WINDOW(toplevel) : NULL,
+			GTK_DIALOG_MODAL,
+			GTK_MESSAGE_WARNING,
+			GTK_BUTTONS_OK,
+			_("Failed to refresh models:\n\n%s"),
+			err_msg ? err_msg : _("Connection error"));
+		gtk_dialog_run(GTK_DIALOG(warn));
+		gtk_widget_destroy(warn);
+	}
+}
+
+static void on_model_refresh_button_clicked(GtkButton *btn, gpointer user_data)
+{
+	(void)btn;
+	ModelSelector *sel = (ModelSelector*)user_data;
+	const gchar *cur_pname = config_widgets.current_provider ?
+		config_widgets.current_provider : ai_provider;
+	AIProviderConfig *prov = ai_provider_find_by_name(cur_pname);
+	if (!prov)
+		return;
+
+	if (sel->refresh_button)
+		gtk_widget_set_sensitive(sel->refresh_button, FALSE);
+
+	ai_sidekick_check_connection_async(soup_session,
+	                                    prov->type,
+	                                    prov->api_key,
+	                                    prov->host,
+	                                    NULL,
+	                                    on_model_refresh_done,
+	                                    sel);
 }
 
 static gboolean on_popup_button_press(GtkWidget *widget, GdkEventButton *event, gpointer user_data)
@@ -826,9 +946,14 @@ static ModelSelector *model_selector_new(void)
 	gtk_widget_set_hexpand(sel->search_entry, TRUE);
 	gtk_box_pack_start(GTK_BOX(filter_box), sel->search_entry, TRUE, TRUE, 0);
 
+	sel->refresh_button = gtk_button_new_from_icon_name("view-refresh-symbolic", GTK_ICON_SIZE_BUTTON);
+	gtk_button_set_relief(GTK_BUTTON(sel->refresh_button), GTK_RELIEF_NONE);
+	gtk_widget_set_tooltip_text(sel->refresh_button, _("Refresh list of models"));
+	gtk_box_pack_start(GTK_BOX(filter_box), sel->refresh_button, FALSE, FALSE, 0);
+
 	sel->close_button = gtk_button_new_from_icon_name("window-close-symbolic", GTK_ICON_SIZE_BUTTON);
 	gtk_button_set_relief(GTK_BUTTON(sel->close_button), GTK_RELIEF_NONE);
-	gtk_widget_set_tooltip_text(sel->close_button, "Close dropdown");
+	gtk_widget_set_tooltip_text(sel->close_button, _("Close dropdown"));
 	gtk_box_pack_start(GTK_BOX(filter_box), sel->close_button, FALSE, FALSE, 0);
 
 	gtk_box_pack_start(GTK_BOX(sel->pop_box), filter_box, FALSE, FALSE, 0);
@@ -871,6 +996,7 @@ static ModelSelector *model_selector_new(void)
 
 	g_signal_connect(sel->button, "button-press-event", G_CALLBACK(on_model_button_press), sel);
 	g_signal_connect(sel->button, "toggled", G_CALLBACK(on_model_button_toggled), sel);
+	g_signal_connect(sel->refresh_button, "clicked", G_CALLBACK(on_model_refresh_button_clicked), sel);
 	g_signal_connect(sel->close_button, "clicked", G_CALLBACK(on_model_close_button_clicked), sel);
 	g_signal_connect(sel->search_entry, "changed", G_CALLBACK(on_model_search_changed), sel);
 	g_signal_connect(sel->search_entry, "activate", G_CALLBACK(on_model_search_activated), sel);
@@ -882,307 +1008,188 @@ static ModelSelector *model_selector_new(void)
 	return sel;
 }
 
-static void update_check_result_cb(GObject *session, GAsyncResult *result, gpointer user_data)
+enum {
+	COMBO_COL_NAME,
+	COMBO_COL_SENSITIVE,
+	COMBO_COL_DISPLAY,
+	COMBO_COL_PTR,
+	COMBO_NUM_COLS
+};
+
+static void on_provider_changed(GtkComboBox *widget, gpointer user_data);
+
+static void reload_provider_combo(void)
 {
-	/* Don't process if plugin is being cleaned up or config dialog was closed */
-	if (plugin_is_cleaning_up || !config_widgets.status_icon || !GTK_IS_WIDGET(config_widgets.status_icon)) {
-		DBG_STR_LOG("update_check_result_cb: skipping (cleanup in progress or dialog closed)");
+	if (!config_widgets.provider_combo)
 		return;
+
+	GtkListStore *store = gtk_list_store_new(COMBO_NUM_COLS,
+	                                         G_TYPE_STRING,
+	                                         G_TYPE_BOOLEAN,
+	                                         G_TYPE_STRING,
+	                                         G_TYPE_POINTER);
+
+	GtkTreeIter iter;
+	GtkTreeIter select_iter;
+	gboolean found_active = FALSE;
+	GtkTreeIter first_sensitive_iter;
+	gboolean found_sensitive = FALSE;
+	gint idx = 0;
+	gint select_idx = -1;
+	gint first_sensitive_idx = -1;
+
+	for (GList *l = provider_configs; l != NULL; l = l->next, idx++)
+	{
+		AIProviderConfig *p = (AIProviderConfig *)l->data;
+		gboolean sens = p->check_passed;
+		gchar *disp = sens ? g_strdup(p->name) : g_strdup_printf("%s [Check Failed]", p->name);
+
+		gtk_list_store_append(store, &iter);
+		gtk_list_store_set(store, &iter,
+		                   COMBO_COL_NAME, p->name,
+		                   COMBO_COL_SENSITIVE, sens,
+		                   COMBO_COL_DISPLAY, disp,
+		                   COMBO_COL_PTR, p,
+		                   -1);
+		g_free(disp);
+
+		if (!found_sensitive && sens)
+		{
+			first_sensitive_iter = iter;
+			found_sensitive = TRUE;
+			first_sensitive_idx = idx;
+		}
+
+		if (ai_provider && g_strcmp0(p->name, ai_provider) == 0)
+		{
+			select_iter = iter;
+			found_active = TRUE;
+			select_idx = idx;
+		}
 	}
 
-	GError *err = NULL;
-	GBytes *bytes = soup_session_send_and_read_finish(SOUP_SESSION(session), result, &err);
-	guint status = soup_message_get_status(SOUP_MESSAGE(user_data));
+	g_signal_handlers_block_by_func(config_widgets.provider_combo, G_CALLBACK(on_provider_changed), NULL);
+	gtk_combo_box_set_model(GTK_COMBO_BOX(config_widgets.provider_combo), GTK_TREE_MODEL(store));
+	g_object_unref(store);
 
-	DBG_FMT_LOG("update_check_result_cb: status=%u, bytes=%p, err=%p", status, bytes, err);
-
-	if (bytes && status == 200)
+	if (found_active && (select_idx >= 0))
 	{
-		gtk_image_set_from_icon_name(GTK_IMAGE(config_widgets.status_icon), "emblem-ok", GTK_ICON_SIZE_BUTTON);
-		gtk_widget_set_tooltip_text(config_widgets.status_icon, "Connection successful");
-		gtk_widget_show(config_widgets.status_icon);
-
-		JsonParser *parser = json_parser_new();
-		json_parser_load_from_data(parser, g_bytes_get_data(bytes, NULL), g_bytes_get_size(bytes), &err);
-		if (err == NULL)
-		{
-			JsonNode *root = json_parser_get_root(parser);
-			JsonObject *obj = json_node_get_object(root);
-			const gchar *provider = gtk_combo_box_text_get_active_text(GTK_COMBO_BOX_TEXT(config_widgets.provider_combo));
-			JsonArray *models_arr = NULL;
-
-			if (g_strcmp0(provider, "Google Gemini") == 0)
-			{
-				if (json_object_has_member(obj, "models"))
-					models_arr = json_object_get_array_member(obj, "models");
-			}
-			else
-			{
-				if (json_object_has_member(obj, "data"))
-					models_arr = json_object_get_array_member(obj, "data");
-			}
-
-			if (models_arr && config_widgets.model_selector)
-			{
-				GList *models = NULL;
-				const gchar *cur = model_selector_get_active_model(config_widgets.model_selector);
-				gchar *saved_target = (cur && *cur) ? g_strdup(cur) : NULL;
-
-				model_selector_clear(config_widgets.model_selector);
-
-				for (guint i = 0; i < json_array_get_length(models_arr); i++)
-				{
-					JsonNode *model_node = json_array_get_element(models_arr, i);
-					JsonObject *model_obj = json_node_get_object(model_node);
-					const gchar *model_id = NULL;
-
-					if (g_strcmp0(provider, "Google Gemini") == 0)
-					{
-						if (json_object_has_member(model_obj, "name"))
-						{
-							model_id = json_object_get_string_member(model_obj, "name");
-							if (g_str_has_prefix(model_id, "models/"))
-								model_id += 7;
-						}
-					}
-					else
-					{
-						if (json_object_has_member(model_obj, "id"))
-							model_id = json_object_get_string_member(model_obj, "id");
-					}
-
-					if (model_id && *model_id)
-					{
-						model_selector_add_model(config_widgets.model_selector, model_id);
-						models = g_list_append(models, (gpointer)model_id);
-					}
-				}
-
-				if (provider)
-					save_models(provider, models);
-
-				if (saved_target && model_selector_has_model(config_widgets.model_selector, saved_target))
-					model_selector_set_active_model(config_widgets.model_selector, saved_target);
-				else if (models)
-					model_selector_set_active_model(config_widgets.model_selector, (const gchar*)models->data);
-
-				g_free(saved_target);
-				model_selector_update_height(config_widgets.model_selector);
-
-				g_list_free(models);
-			}
-		}
-		else
-		{
-			DBG_FMT_LOG("Failed to parse models JSON: %s", err->message);
-			gtk_image_set_from_icon_name(GTK_IMAGE(config_widgets.status_icon), "process-stop", GTK_ICON_SIZE_BUTTON);
-			gtk_widget_set_tooltip_text(config_widgets.status_icon, "Failed to parse JSON response");
-			gtk_widget_show(config_widgets.status_icon);
-		}
-		g_object_unref(parser);
+		gtk_combo_box_set_active_iter(GTK_COMBO_BOX(config_widgets.provider_combo), &select_iter);
+		config_widgets.prev_valid_provider_idx = select_idx;
+	}
+	else if (found_sensitive && (first_sensitive_idx >= 0))
+	{
+		gtk_combo_box_set_active_iter(GTK_COMBO_BOX(config_widgets.provider_combo), &first_sensitive_iter);
+		config_widgets.prev_valid_provider_idx = first_sensitive_idx;
 	}
 	else
 	{
-		gchar *err_msg = NULL;
-		if (err)
-			err_msg = g_strdup_printf("Error: %s", err->message);
-		else
-			err_msg = g_strdup_printf("HTTP error status: %u", status);
-
-		gtk_image_set_from_icon_name(GTK_IMAGE(config_widgets.status_icon), "process-stop", GTK_ICON_SIZE_BUTTON);
-		gtk_widget_set_tooltip_text(config_widgets.status_icon, err_msg);
-		gtk_widget_show(config_widgets.status_icon);
-		g_free(err_msg);
+		gtk_combo_box_set_active(GTK_COMBO_BOX(config_widgets.provider_combo), -1);
+		config_widgets.prev_valid_provider_idx = -1;
 	}
+	g_signal_handlers_unblock_by_func(config_widgets.provider_combo, G_CALLBACK(on_provider_changed), NULL);
 
-	g_clear_error(&err);
-	if (bytes)
-		g_bytes_unref(bytes);
-	g_object_unref(user_data);
-}
-
-static void on_check_button_clicked(GtkButton *button, gpointer user_data)
-{
-	(void)button;
-	(void)user_data;
-	const gchar *provider = gtk_combo_box_text_get_active_text(GTK_COMBO_BOX_TEXT(config_widgets.provider_combo));
-	const gchar *key = gtk_entry_get_text(GTK_ENTRY(config_widgets.api_key_entry));
-	const gchar *host = gtk_entry_get_text(GTK_ENTRY(config_widgets.openai_compatible_host_entry));
-	SoupMessage *msg;
-	gchar *url = NULL;
-
-	if (!provider)
-		return;
-
-	if (g_strcmp0(provider, "Google Gemini") == 0)
-	{
-		url = g_strdup_printf("https://generativelanguage.googleapis.com/v1beta/models?key=%s", key ? key : "");
-	}
-	else if (g_strcmp0(provider, "OpenAI") == 0)
-	{
-		url = g_strdup("https://api.openai.com/v1/models");
-	}
-	else if (g_strcmp0(provider, "Claude") == 0)
-	{
-		url = g_strdup("https://api.anthropic.com/v1/models");
-	}
-	else if (g_strcmp0(provider, "Kimi") == 0)
-	{
-		url = g_strdup("https://api.moonshot.cn/v1/models");
-	}
-	else if (g_strcmp0(provider, "OpenAI-compatible") == 0)
-	{
-		const gchar *h = (host && *host) ? host : "localhost:11434";
-		if (g_str_has_prefix(h, "http://") || g_str_has_prefix(h, "https://"))
-			url = g_strdup_printf("%s/v1/models", h);
-		else
-			url = g_strdup_printf("http://%s/v1/models", h);
-	}
-
-	if (url)
-	{
-		DBG_FMT_LOG("checking models from URL: %s", url);
-		msg = soup_message_new("GET", url);
-		if (g_strcmp0(provider, "OpenAI") == 0 || g_strcmp0(provider, "OpenAI-compatible") == 0 || g_strcmp0(provider, "Kimi") == 0)
-		{
-			gchar *auth_header = g_strdup_printf("Bearer %s", key ? key : "");
-			soup_message_headers_append(soup_message_get_request_headers(msg), "Authorization", auth_header);
-			g_free(auth_header);
-		}
-		else if (g_strcmp0(provider, "Claude") == 0)
-		{
-			soup_message_headers_append(soup_message_get_request_headers(msg), "x-api-key", key ? key : "");
-			soup_message_headers_append(soup_message_get_request_headers(msg), "anthropic-version", "2023-06-01");
-		}
-
-		soup_session_send_and_read_async(soup_session, msg, G_PRIORITY_DEFAULT, NULL, update_check_result_cb, msg);
-		g_free(url);
-	}
+	on_provider_changed(GTK_COMBO_BOX(config_widgets.provider_combo), NULL);
 }
 
 static void on_provider_changed(GtkComboBox *widget, gpointer user_data)
 {
 	(void)user_data;
-	const gchar *provider = gtk_combo_box_text_get_active_text(GTK_COMBO_BOX_TEXT(widget));
-	if (!provider)
+	GtkTreeIter iter;
+	if (!gtk_combo_box_get_active_iter(widget, &iter))
+	{
+		if (config_widgets.model_selector)
+		{
+			model_selector_clear(config_widgets.model_selector);
+			gtk_label_set_text(GTK_LABEL(config_widgets.model_selector->label), _("No provider configured"));
+		}
 		return;
-
-	gtk_widget_set_sensitive(config_widgets.openai_compatible_host_entry, g_strcmp0(provider, "OpenAI-compatible") == 0);
-	gtk_widget_hide(config_widgets.status_icon);
-
-	/* 1. If switching from an existing provider, save whatever key was in entry into dialog_api_keys */
-	if (config_widgets.current_provider && config_widgets.api_key_entry &&
-	    g_strcmp0(config_widgets.current_provider, provider) != 0)
-	{
-		const gchar *cur_key = gtk_entry_get_text(GTK_ENTRY(config_widgets.api_key_entry));
-		if (config_widgets.dialog_api_keys)
-		{
-			g_hash_table_insert(config_widgets.dialog_api_keys,
-			                    g_strdup(config_widgets.current_provider),
-			                    g_strdup(cur_key ? cur_key : ""));
-		}
 	}
 
-	/* 2. Update current_provider */
+	GtkTreeModel *model = gtk_combo_box_get_model(widget);
+	gboolean sensitive = TRUE;
+	AIProviderConfig *prov = NULL;
+	gtk_tree_model_get(model, &iter,
+	                   COMBO_COL_SENSITIVE, &sensitive,
+	                   COMBO_COL_PTR, &prov,
+	                   -1);
+
+	if (!sensitive || !prov)
+	{
+		/* Revert to previous valid selection */
+		if (config_widgets.prev_valid_provider_idx >= 0)
+		{
+			gtk_combo_box_set_active(widget, config_widgets.prev_valid_provider_idx);
+		}
+		return;
+	}
+
+	config_widgets.prev_valid_provider_idx = gtk_combo_box_get_active(widget);
+
+	/* 1. Update current_provider and active ai_provider */
 	g_free(config_widgets.current_provider);
-	config_widgets.current_provider = g_strdup(provider);
+	config_widgets.current_provider = g_strdup(prov->name);
 
-	/* 3. Restore the key for the newly selected provider */
-	if (config_widgets.api_key_entry)
-	{
-		const gchar *cached_key = config_widgets.dialog_api_keys ?
-			g_hash_table_lookup(config_widgets.dialog_api_keys, provider) : NULL;
-		if (cached_key)
-		{
-			gtk_entry_set_text(GTK_ENTRY(config_widgets.api_key_entry), cached_key);
-		}
-		else
-		{
-			gchar *saved_key = get_provider_api_key(provider);
-			gtk_entry_set_text(GTK_ENTRY(config_widgets.api_key_entry), saved_key ? saved_key : "");
-			if (config_widgets.dialog_api_keys && saved_key)
-			{
-				g_hash_table_insert(config_widgets.dialog_api_keys,
-				                    g_strdup(provider),
-				                    g_strdup(saved_key));
-			}
-			g_free(saved_key);
-		}
-	}
+	g_free(ai_provider);
+	ai_provider = g_strdup(prov->name);
 
-	GKeyFile *config = g_key_file_new();
-	if (config_file)
-		g_key_file_load_from_file(config, config_file, G_KEY_FILE_NONE, NULL);
-	gchar *key_name = g_strdup_printf("models_%s", provider);
-	gchar *models_str = g_key_file_get_string(config, "general", key_name, NULL);
-	g_free(key_name);
+	g_free(api_key);
+	api_key = g_strdup(prov->api_key ? prov->api_key : "");
 
-	/* Check for per-provider saved model */
-	gchar *sel_key = g_strdup_printf("selected_model_%s", provider);
-	gchar *prov_saved_model = g_key_file_get_string(config, "general", sel_key, NULL);
-	g_free(sel_key);
+	g_free(openai_compatible_host);
+	openai_compatible_host = g_strdup(prov->host ? prov->host : "");
 
-	/* If no per-provider saved model, but provider is the currently active ai_provider, use selected_model */
-	if ((!prov_saved_model || !*prov_saved_model) && g_strcmp0(provider, ai_provider) == 0 && selected_model && *selected_model)
-	{
-		g_free(prov_saved_model);
-		prov_saved_model = g_strdup(selected_model);
-	}
-	DBG_FMT_LOG("on_provider_changed: provider=%s, config_file=%s, models_str=%s, prov_saved_model=%s",
-				provider, config_file ? config_file : "(null)",
-				models_str ? models_str : "(null)",
-				prov_saved_model ? prov_saved_model : "(null)");
-	g_key_file_free(config);
-
-	/* Provide default models if none saved yet or empty */
-	if (!models_str || !*models_str)
-	{
-		g_free(models_str);
-		models_str = NULL;
-		if (g_strcmp0(provider, "Google Gemini") == 0)
-			models_str = g_strdup("gemini-2.0-flash,gemini-1.5-pro,gemini-1.5-flash");
-		else if (g_strcmp0(provider, "OpenAI") == 0)
-			models_str = g_strdup("gpt-4o,gpt-4o-mini,o1,o3-mini,gpt-4-turbo");
-		else if (g_strcmp0(provider, "Claude") == 0)
-			models_str = g_strdup("claude-3-7-sonnet-20250219,claude-3-5-sonnet-20241022,claude-3-5-haiku-20241022");
-		else if (g_strcmp0(provider, "Kimi") == 0)
-			models_str = g_strdup("moonshot-v1-8k,moonshot-v1-32k,moonshot-v1-128k,kimi-latest");
-		else if (g_strcmp0(provider, "OpenAI-compatible") == 0)
-			models_str = g_strdup("llama3.2,mistral,deepseek-r1");
-	}
-
+	/* 2. Model selector: populate with allowed models */
 	if (config_widgets.model_selector)
 	{
 		model_selector_clear(config_widgets.model_selector);
-		if (models_str)
+		GList *target_models = prov->allowed_models ? prov->allowed_models : prov->models;
+
+		for (GList *l = target_models; l != NULL; l = l->next)
 		{
-			gchar **models = g_strsplit(models_str, ",", -1);
-			for (int i = 0; models[i]; i++)
-			{
-				if (g_strcmp0(models[i], "") != 0)
-					model_selector_add_model(config_widgets.model_selector, models[i]);
-			}
-			g_strfreev(models);
+			const gchar *m = (const gchar *)l->data;
+			if (m && *m)
+				model_selector_add_model(config_widgets.model_selector, m);
 		}
 
-		if (prov_saved_model && *prov_saved_model)
+		if (prov->selected_model && *prov->selected_model &&
+		    model_selector_has_model(config_widgets.model_selector, prov->selected_model))
 		{
-			if (!model_selector_has_model(config_widgets.model_selector, prov_saved_model))
-				model_selector_add_model(config_widgets.model_selector, prov_saved_model);
-			model_selector_set_active_model(config_widgets.model_selector, prov_saved_model);
+			model_selector_set_active_model(config_widgets.model_selector, prov->selected_model);
 		}
-		else if (config_widgets.model_selector->all_models)
+		else if (target_models)
 		{
-			model_selector_set_active_model(config_widgets.model_selector, (const gchar*)config_widgets.model_selector->all_models->data);
+			model_selector_set_active_model(config_widgets.model_selector, (const gchar *)target_models->data);
+			g_free(prov->selected_model);
+			prov->selected_model = g_strdup((const gchar *)target_models->data);
 		}
 
 		model_selector_update_height(config_widgets.model_selector);
 		const gchar *cur_sel = model_selector_get_active_model(config_widgets.model_selector);
-		update_active_model_id(provider, cur_sel);
+		g_free(selected_model);
+		selected_model = g_strdup(cur_sel ? cur_sel : "");
+		update_active_model_id(prov->name, selected_model);
 	}
-	g_free(prov_saved_model);
-	g_free(models_str);
-	g_free((gpointer)provider);
+}
+
+static void on_provider_list_updated(gpointer user_data)
+{
+	(void)user_data;
+	reload_provider_combo();
+}
+
+static void on_add_button_clicked(GtkButton *btn, gpointer user_data)
+{
+	(void)user_data;
+	GtkWidget *toplevel = gtk_widget_get_toplevel(GTK_WIDGET(btn));
+	show_add_provider_dialog(GTK_WINDOW(toplevel), soup_session, on_provider_list_updated, NULL);
+}
+
+static void on_manage_button_clicked(GtkButton *btn, gpointer user_data)
+{
+	(void)user_data;
+	GtkWidget *toplevel = gtk_widget_get_toplevel(GTK_WIDGET(btn));
+	show_manage_providers_dialog(GTK_WINDOW(toplevel), soup_session, on_provider_list_updated, NULL);
 }
 
 static void on_configure_response(GtkDialog *dialog, gint response_id, gpointer user_data)
@@ -1208,19 +1215,43 @@ static void on_configure_response(GtkDialog *dialog, gint response_id, gpointer 
 	GKeyFile *config = g_key_file_new();
 	g_key_file_load_from_file(config, config_file, G_KEY_FILE_NONE, NULL);
 
-	const gchar *provider = gtk_combo_box_text_get_active_text(GTK_COMBO_BOX_TEXT(config_widgets.provider_combo));
-	const gchar *key = gtk_entry_get_text(GTK_ENTRY(config_widgets.api_key_entry));
-	const gchar *host = gtk_entry_get_text(GTK_ENTRY(config_widgets.openai_compatible_host_entry));
+	gchar *provider = NULL;
+	GtkTreeIter iter;
+	if (config_widgets.provider_combo &&
+	    gtk_combo_box_get_active_iter(GTK_COMBO_BOX(config_widgets.provider_combo), &iter))
+	{
+		GtkTreeModel *m = gtk_combo_box_get_model(GTK_COMBO_BOX(config_widgets.provider_combo));
+		gtk_tree_model_get(m, &iter, COMBO_COL_NAME, &provider, -1);
+	}
+	if (!provider && ai_provider)
+		provider = g_strdup(ai_provider);
+
+	AIProviderConfig *prov_cfg = provider ? ai_provider_find_by_name(provider) : NULL;
+	const gchar *key = prov_cfg ? (prov_cfg->api_key ? prov_cfg->api_key : "") : (api_key ? api_key : "");
+	const gchar *host = prov_cfg ? (prov_cfg->host ? prov_cfg->host : "") : (openai_compatible_host ? openai_compatible_host : "");
 	const gchar *model = config_widgets.model_selector ?
 		model_selector_get_active_model(config_widgets.model_selector) : "";
-	const gint timeout = gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(config_widgets.timeout_spin));
-	const gboolean new_show_in_editor = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(config_widgets.show_in_editor_check));
+	const gint timeout = config_widgets.timeout_spin ?
+		gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(config_widgets.timeout_spin)) : socket_timeout;
+	const guint max_resp = config_widgets.max_response_spin ?
+		(guint)gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(config_widgets.max_response_spin)) : max_response_kb;
+	const gboolean new_highlight_math = config_widgets.highlight_math_blocks_check ?
+		gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(config_widgets.highlight_math_blocks_check)) : highlight_math_blocks;
+	const gboolean new_reload_last_conv = config_widgets.reload_last_conv_check ?
+		gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(config_widgets.reload_last_conv_check)) : reload_last_conversation;
+	const gchar *new_msg_font = config_widgets.message_font_button ?
+		gtk_font_chooser_get_font(GTK_FONT_CHOOSER(config_widgets.message_font_button)) : NULL;
+	const gchar *new_thought_font = config_widgets.thought_font_button ?
+		gtk_font_chooser_get_font(GTK_FONT_CHOOSER(config_widgets.thought_font_button)) : NULL;
+	const gchar *new_math_font = config_widgets.math_font_button ?
+		gtk_font_chooser_get_font(GTK_FONT_CHOOSER(config_widgets.math_font_button)) : NULL;
 
 	if (model_dropdown_max_items < 8)
 		model_dropdown_max_items = 8;
 
 	/* Get theme selection */
-	gint theme_index = gtk_combo_box_get_active(GTK_COMBO_BOX(config_widgets.theme_combo));
+	gint theme_index = config_widgets.theme_combo ?
+		gtk_combo_box_get_active(GTK_COMBO_BOX(config_widgets.theme_combo)) : 0;
 	const gchar *new_theme = NULL;
 	switch (theme_index) {
 		case 1: new_theme = "theme-light"; break;
@@ -1235,14 +1266,20 @@ static void on_configure_response(GtkDialog *dialog, gint response_id, gpointer 
 		last_system_theme = g_strdup(new_theme);
 	}
 
-	/* Save active entry key into dialog_api_keys */
-	if (provider && *provider && config_widgets.dialog_api_keys)
+	/* Update AIProviderConfig for active provider */
+	if (prov_cfg)
 	{
-		g_hash_table_insert(config_widgets.dialog_api_keys,
-		                    g_strdup(provider),
-		                    g_strdup(key ? key : ""));
+		if (model && *model)
+		{
+			g_free(prov_cfg->selected_model);
+			prov_cfg->selected_model = g_strdup(model);
+		}
 	}
 
+	/* Save providers collection */
+	ai_providers_save(config);
+
+	/* General section persistence for backward compatibility */
 	g_key_file_set_string(config, "general", "ai_provider", provider ? provider : "");
 	g_key_file_remove_key(config, "general", "api_key", NULL);
 
@@ -1252,37 +1289,42 @@ static void on_configure_response(GtkDialog *dialog, gint response_id, gpointer 
 		g_key_file_set_string(config, "general", prov_key_name, key ? key : "");
 		g_free(prov_key_name);
 	}
-
-	if (config_widgets.dialog_api_keys)
-	{
-		GHashTableIter iter;
-		gpointer k_ptr, v_ptr;
-		g_hash_table_iter_init(&iter, config_widgets.dialog_api_keys);
-		while (g_hash_table_iter_next(&iter, &k_ptr, &v_ptr))
-		{
-			const gchar *p = (const gchar *)k_ptr;
-			const gchar *v = (const gchar *)v_ptr;
-			if (p && *p)
-			{
-				gchar *prov_key_name = g_strdup_printf("api_key_%s", p);
-				g_key_file_set_string(config, "general", prov_key_name, v ? v : "");
-				g_free(prov_key_name);
-			}
-		}
-	}
 	g_key_file_set_string(config, "general", "openai_compatible_host", host ? host : "");
 	g_key_file_set_integer(config, "general", "socket_timeout", timeout);
+	g_key_file_set_integer(config, "general", "max_response_kb", max_resp);
+	g_key_file_set_boolean(config, "general", "highlight_math_blocks", new_highlight_math);
+	g_key_file_set_boolean(config, "general", "reload_last_conversation", new_reload_last_conv);
 	g_key_file_set_integer(config, "general", "model_dropdown_max_items", model_dropdown_max_items);
-	g_key_file_set_boolean(config, "general", "show_in_editor", new_show_in_editor);
+	g_key_file_remove_key(config, "general", "show_in_editor", NULL);
 	g_key_file_set_string(config, "general", "css_theme", new_theme);
 
+	if (new_msg_font && *new_msg_font)
+		g_key_file_set_string(config, "fonts", "message_font", new_msg_font);
+	else
+		g_key_file_remove_key(config, "fonts", "message_font", NULL);
+
+	if (new_thought_font && *new_thought_font)
+		g_key_file_set_string(config, "fonts", "thought_font", new_thought_font);
+	else
+		g_key_file_remove_key(config, "fonts", "thought_font", NULL);
+
+	if (new_math_font && *new_math_font)
+		g_key_file_set_string(config, "fonts", "math_font", new_math_font);
+	else
+		g_key_file_remove_key(config, "fonts", "math_font", NULL);
+
 	/* Save custom theme file path if set */
-	const gchar *custom_file = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(config_widgets.custom_theme_chooser));
-	if (custom_file && *custom_file) {
-		g_key_file_set_string(config, "general", "custom_theme_file", custom_file);
-	} else if (custom_theme_file) {
-		/* Keep existing custom theme file */
-		g_key_file_set_string(config, "general", "custom_theme_file", custom_theme_file);
+	if (config_widgets.custom_theme_chooser)
+	{
+		const gchar *custom_file = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(config_widgets.custom_theme_chooser));
+		if (custom_file && *custom_file) {
+			g_key_file_set_string(config, "general", "custom_theme_file", custom_file);
+			g_free(custom_theme_file);
+			custom_theme_file = g_strdup(custom_file);
+		} else if (custom_theme_file) {
+			/* Keep existing custom theme file */
+			g_key_file_set_string(config, "general", "custom_theme_file", custom_theme_file);
+		}
 	}
 
 	/* Save last system theme */
@@ -1335,12 +1377,6 @@ static void on_configure_response(GtkDialog *dialog, gint response_id, gpointer 
 	}
 	g_key_file_free(config);
 
-	/* Update custom_theme_file if changed */
-	if (custom_file && *custom_file) {
-		g_free(custom_theme_file);
-		custom_theme_file = g_strdup(custom_file);
-	}
-
 	g_free(ai_provider);
 	g_free(api_key);
 	g_free(openai_compatible_host);
@@ -1352,20 +1388,25 @@ static void on_configure_response(GtkDialog *dialog, gint response_id, gpointer 
 	openai_compatible_host = g_strdup(host ? host : "");
 	selected_model = (model && *model) ? g_strdup(model) : g_strdup("");
 	css_theme = g_strdup(new_theme);
+
+	g_free(message_font);
+	message_font = (new_msg_font && *new_msg_font) ? g_strdup(new_msg_font) : NULL;
+	g_free(thought_font);
+	thought_font = (new_thought_font && *new_thought_font) ? g_strdup(new_thought_font) : NULL;
+	g_free(math_font);
+	math_font = (new_math_font && *new_math_font) ? g_strdup(new_math_font) : NULL;
+
 	update_active_model_id(ai_provider, selected_model);
 	socket_timeout = timeout;
+	max_response_kb = max_resp;
+	highlight_math_blocks = new_highlight_math;
+	reload_last_conversation = new_reload_last_conv;
 	if (soup_session)
 		soup_session_set_timeout(soup_session, socket_timeout);
 
 	update_theme_menu_state();
 	reload_chat_display();
-
-	if (show_in_editor != new_show_in_editor)
-	{
-		show_in_editor = new_show_in_editor;
-		reparent_chat_panel();
-	}
-	g_free((gpointer)provider);
+	g_free(provider);
 }
 
 void save_config(void)
@@ -1378,8 +1419,32 @@ void save_config(void)
 	GKeyFile *config = g_key_file_new();
 	g_key_file_load_from_file(config, config_file, G_KEY_FILE_NONE, NULL);
 
+	AIProviderConfig *cur_p = ai_provider_find_by_name(ai_provider);
+	if (cur_p)
+	{
+		if (api_key)
+		{
+			g_free(cur_p->api_key);
+			cur_p->api_key = g_strdup(api_key);
+		}
+		if (openai_compatible_host)
+		{
+			g_free(cur_p->host);
+			cur_p->host = g_strdup(openai_compatible_host);
+		}
+		if (selected_model)
+		{
+			g_free(cur_p->selected_model);
+			cur_p->selected_model = g_strdup(selected_model);
+		}
+	}
+	ai_providers_save(config);
+
 	if (ai_provider)
 		g_key_file_set_string(config, "general", "ai_provider", ai_provider);
+	else
+		g_key_file_remove_key(config, "general", "ai_provider", NULL);
+
 	if (api_key)
 	{
 		if (ai_provider && *ai_provider)
@@ -1417,6 +1482,26 @@ void save_config(void)
 
 	g_key_file_set_integer(config, "general", "model_dropdown_max_items", model_dropdown_max_items);
 	g_key_file_set_integer(config, "general", "socket_timeout", socket_timeout);
+	g_key_file_set_integer(config, "general", "max_response_kb", max_response_kb);
+	g_key_file_set_integer(config, "general", "max_tokens", max_tokens);
+	g_key_file_set_boolean(config, "general", "highlight_math_blocks", highlight_math_blocks);
+	g_key_file_set_boolean(config, "general", "reload_last_conversation", reload_last_conversation);
+	g_key_file_remove_key(config, "general", "show_in_editor", NULL);
+
+	if (message_font && *message_font)
+		g_key_file_set_string(config, "fonts", "message_font", message_font);
+	else
+		g_key_file_remove_key(config, "fonts", "message_font", NULL);
+
+	if (thought_font && *thought_font)
+		g_key_file_set_string(config, "fonts", "thought_font", thought_font);
+	else
+		g_key_file_remove_key(config, "fonts", "thought_font", NULL);
+
+	if (math_font && *math_font)
+		g_key_file_set_string(config, "fonts", "math_font", math_font);
+	else
+		g_key_file_remove_key(config, "fonts", "math_font", NULL);
 
 	gchar *dir = g_path_get_dirname(config_file);
 	g_mkdir_with_parents(dir, 0755);
@@ -1443,35 +1528,35 @@ void init_configuration(void)
 	if (config_file)
 		g_key_file_load_from_file(config, config_file, G_KEY_FILE_NONE, NULL);
 
-	g_free(ai_provider);
-	ai_provider = g_key_file_get_string(config, "general", "ai_provider", NULL);
-	if (ai_provider == NULL) ai_provider = g_strdup("Google Gemini");
+	ai_providers_load(config);
 
-	g_free(api_key);
-	api_key = NULL;
-	if (ai_provider && *ai_provider)
+	if (provider_configs != NULL)
 	{
-		gchar *prov_key_name = g_strdup_printf("api_key_%s", ai_provider);
-		api_key = g_key_file_get_string(config, "general", prov_key_name, NULL);
-		g_free(prov_key_name);
-	}
-	if (api_key == NULL)
-		api_key = g_strdup("");
-
-	g_free(openai_compatible_host);
-	openai_compatible_host = g_key_file_get_string(config, "general", "openai_compatible_host", NULL);
-	if (openai_compatible_host == NULL) openai_compatible_host = g_strdup("");
-
-	g_free(selected_model);
-	selected_model = g_key_file_get_string(config, "general", "selected_model", NULL);
-	if ((!selected_model || !*selected_model) && ai_provider && *ai_provider)
-	{
+		AIProviderConfig *act_p = ai_provider_find_by_name(ai_provider);
+		if (!act_p)
+		{
+			act_p = (AIProviderConfig *)provider_configs->data;
+			g_free(ai_provider);
+			ai_provider = g_strdup(act_p->name);
+		}
+		g_free(api_key);
+		api_key = g_strdup(act_p->api_key ? act_p->api_key : "");
+		g_free(openai_compatible_host);
+		openai_compatible_host = g_strdup(act_p->host ? act_p->host : "");
 		g_free(selected_model);
-		gchar *sel_key = g_strdup_printf("selected_model_%s", ai_provider);
-		selected_model = g_key_file_get_string(config, "general", sel_key, NULL);
-		g_free(sel_key);
+		selected_model = g_strdup(act_p->selected_model ? act_p->selected_model : "");
 	}
-	if (selected_model == NULL) selected_model = g_strdup("");
+	else
+	{
+		g_free(ai_provider);
+		ai_provider = NULL;
+		g_free(api_key);
+		api_key = g_strdup("");
+		g_free(openai_compatible_host);
+		openai_compatible_host = g_strdup("");
+		g_free(selected_model);
+		selected_model = g_strdup("");
+	}
 	update_active_model_id(ai_provider, selected_model);
 
 	g_free(css_theme);
@@ -1493,6 +1578,34 @@ void init_configuration(void)
 		error = NULL;
 	}
 
+	max_response_kb = g_key_file_get_integer(config, "general", "max_response_kb", &error);
+	if (error) {
+		max_response_kb = 2048;
+		g_error_free(error);
+		error = NULL;
+	}
+
+	max_tokens = g_key_file_get_integer(config, "general", "max_tokens", &error);
+	if (error) {
+		max_tokens = 8192;
+		g_error_free(error);
+		error = NULL;
+	}
+
+	highlight_math_blocks = g_key_file_get_boolean(config, "general", "highlight_math_blocks", &error);
+	if (error) {
+		highlight_math_blocks = TRUE;
+		g_error_free(error);
+		error = NULL;
+	}
+
+	reload_last_conversation = g_key_file_get_boolean(config, "general", "reload_last_conversation", &error);
+	if (error) {
+		reload_last_conversation = TRUE;
+		g_error_free(error);
+		error = NULL;
+	}
+
 	model_dropdown_max_items = g_key_file_get_integer(config, "general", "model_dropdown_max_items", &error);
 	if (error) {
 		model_dropdown_max_items = 25;
@@ -1502,17 +1615,21 @@ void init_configuration(void)
 	if (model_dropdown_max_items < 8)
 		model_dropdown_max_items = 8;
 
-	show_in_editor = g_key_file_get_boolean(config, "general", "show_in_editor", &error);
-	if (error) {
-		show_in_editor = FALSE;
-		g_error_free(error);
-	}
+	g_free(message_font);
+	message_font = g_key_file_get_string(config, "fonts", "message_font", NULL);
+
+	g_free(thought_font);
+	thought_font = g_key_file_get_string(config, "fonts", "thought_font", NULL);
+
+	g_free(math_font);
+	math_font = g_key_file_get_string(config, "fonts", "math_font", NULL);
 
 	g_key_file_free(config);
 }
 
 void free_configuration(void)
 {
+	ai_providers_clear();
 	g_free(config_file);
 	g_free(ai_provider);
 	g_free(api_key);
@@ -1521,6 +1638,10 @@ void free_configuration(void)
 	g_free(css_theme);
 	g_free(custom_theme_file);
 	g_free(last_system_theme);
+	last_system_theme = NULL;
+	g_free(message_font);
+	g_free(thought_font);
+	g_free(math_font);
 
 	config_file = NULL;
 	ai_provider = NULL;
@@ -1530,7 +1651,11 @@ void free_configuration(void)
 	css_theme = NULL;
 	custom_theme_file = NULL;
 	last_system_theme = NULL;
+	message_font = NULL;
+	thought_font = NULL;
+	math_font = NULL;
 }
+
 
 static void on_configure_dialog_unmap(GtkWidget *widget, gpointer user_data)
 {
@@ -1551,11 +1676,6 @@ static void on_configure_vbox_destroy(GtkWidget *widget, gpointer user_data)
 	(void)user_data;
 	g_free(config_widgets.current_provider);
 	config_widgets.current_provider = NULL;
-	if (config_widgets.dialog_api_keys)
-	{
-		g_hash_table_destroy(config_widgets.dialog_api_keys);
-		config_widgets.dialog_api_keys = NULL;
-	}
 	memset(&config_widgets, 0, sizeof(config_widgets));
 }
 
@@ -1566,93 +1686,66 @@ GtkWidget *plugin_configure(GtkDialog *dialog)
 		init_configuration();
 	}
 
-	config_widgets.current_provider = NULL;
-	config_widgets.dialog_api_keys = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
-
-	/* Pre-load existing per-provider api keys from config file */
-	if (config_file)
+	if (!provider_configs && config_file)
 	{
 		GKeyFile *cfg = g_key_file_new();
 		if (g_key_file_load_from_file(cfg, config_file, G_KEY_FILE_NONE, NULL))
 		{
-			gsize num_keys = 0;
-			gchar **keys = g_key_file_get_keys(cfg, "general", &num_keys, NULL);
-			if (keys)
-			{
-				for (gsize i = 0; i < num_keys; i++)
-				{
-					if (g_str_has_prefix(keys[i], "api_key_"))
-					{
-						const gchar *p = keys[i] + strlen("api_key_");
-						gchar *val = g_key_file_get_string(cfg, "general", keys[i], NULL);
-						if (val)
-						{
-							g_hash_table_insert(config_widgets.dialog_api_keys, g_strdup(p), val);
-						}
-					}
-				}
-				g_strfreev(keys);
-			}
+			ai_providers_load(cfg);
 		}
 		g_key_file_free(cfg);
 	}
 
-	if (ai_provider && *ai_provider && !g_hash_table_contains(config_widgets.dialog_api_keys, ai_provider))
-	{
-		g_hash_table_insert(config_widgets.dialog_api_keys, g_strdup(ai_provider), g_strdup(api_key ? api_key : ""));
-	}
+	config_widgets.current_provider = NULL;
 
 	GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
-	GtkWidget *provider_label = gtk_label_new("AI Model Provider:");
-	config_widgets.provider_combo = gtk_combo_box_text_new();
-	GtkWidget *api_key_label = gtk_label_new("API Key:");
-	config_widgets.api_key_entry = gtk_entry_new();
-	config_widgets.openai_compatible_host_entry = gtk_entry_new();
-	GtkWidget *hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-	config_widgets.check_button = gtk_button_new_with_label("Check");
-	config_widgets.status_icon = gtk_image_new();
 
-	GtkWidget *model_label = gtk_label_new("Model:");
-	config_widgets.model_selector = model_selector_new();
+	/* Provider Section */
+	GtkWidget *provider_label = gtk_label_new(_("AI Model Provider:"));
+	gtk_widget_set_halign(provider_label, GTK_ALIGN_START);
 
-	GtkWidget *timeout_label = gtk_label_new("AI Response Timeout (seconds, 0 for unlimited):");
-	config_widgets.timeout_spin = gtk_spin_button_new_with_range(0, 3600, 1);
-	config_widgets.show_in_editor_check = gtk_check_button_new_with_label("Show in Editor Panel");
+	/* Provider Row: Dropdown (expanded) + Add Button + Manage Button */
+	GtkWidget *provider_row_hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+	config_widgets.provider_combo = gtk_combo_box_new();
+	gtk_widget_set_hexpand(config_widgets.provider_combo, TRUE);
+	GtkCellRenderer *combo_renderer = gtk_cell_renderer_text_new();
+	gtk_cell_layout_pack_start(GTK_CELL_LAYOUT(config_widgets.provider_combo), combo_renderer, TRUE);
+	gtk_cell_layout_add_attribute(GTK_CELL_LAYOUT(config_widgets.provider_combo), combo_renderer, "text", COMBO_COL_DISPLAY);
+	gtk_cell_layout_add_attribute(GTK_CELL_LAYOUT(config_widgets.provider_combo), combo_renderer, "sensitive", COMBO_COL_SENSITIVE);
 
-	GtkWidget *theme_label = gtk_label_new("CSS Theme:");
-	config_widgets.theme_combo = gtk_combo_box_text_new();
+	config_widgets.add_button = gtk_button_new_with_label(_("Add"));
+	config_widgets.manage_button = gtk_button_new_with_label(_("Manage"));
 
-	gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(config_widgets.provider_combo), "Google Gemini");
-	gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(config_widgets.provider_combo), "OpenAI");
-	gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(config_widgets.provider_combo), "Claude");
-	gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(config_widgets.provider_combo), "Kimi");
-	gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(config_widgets.provider_combo), "OpenAI-compatible");
+	gtk_box_pack_start(GTK_BOX(provider_row_hbox), config_widgets.provider_combo, TRUE, TRUE, 0);
+	gtk_box_pack_start(GTK_BOX(provider_row_hbox), config_widgets.add_button, FALSE, FALSE, 0);
+	gtk_box_pack_start(GTK_BOX(provider_row_hbox), config_widgets.manage_button, FALSE, FALSE, 0);
 
+	g_signal_connect(config_widgets.add_button, "clicked", G_CALLBACK(on_add_button_clicked), NULL);
+	g_signal_connect(config_widgets.manage_button, "clicked", G_CALLBACK(on_manage_button_clicked), NULL);
 	g_signal_connect(config_widgets.provider_combo, "changed", G_CALLBACK(on_provider_changed), NULL);
 
-	if (g_strcmp0(ai_provider, "OpenAI") == 0)
-		gtk_combo_box_set_active(GTK_COMBO_BOX(config_widgets.provider_combo), 1);
-	else if (g_strcmp0(ai_provider, "Claude") == 0)
-		gtk_combo_box_set_active(GTK_COMBO_BOX(config_widgets.provider_combo), 2);
-	else if (g_strcmp0(ai_provider, "Kimi") == 0)
-		gtk_combo_box_set_active(GTK_COMBO_BOX(config_widgets.provider_combo), 3);
-	else if (g_strcmp0(ai_provider, "OpenAI-compatible") == 0)
-		gtk_combo_box_set_active(GTK_COMBO_BOX(config_widgets.provider_combo), 4);
-	else
-		gtk_combo_box_set_active(GTK_COMBO_BOX(config_widgets.provider_combo), 0);
+	GtkWidget *model_label = gtk_label_new(_("Model:"));
+	gtk_widget_set_halign(model_label, GTK_ALIGN_START);
+	config_widgets.model_selector = model_selector_new();
 
-	/* Explicitly populate the models and api key for the active provider */
-	on_provider_changed(GTK_COMBO_BOX(config_widgets.provider_combo), NULL);
+	GtkWidget *timeout_label = gtk_label_new(_("AI Response Timeout (seconds, 0 for unlimited):"));
+	gtk_widget_set_halign(timeout_label, GTK_ALIGN_START);
+	config_widgets.timeout_spin = gtk_spin_button_new_with_range(0, 3600, 1);
 
-	gtk_entry_set_text(GTK_ENTRY(config_widgets.openai_compatible_host_entry), openai_compatible_host ? openai_compatible_host : "");
+	GtkWidget *theme_label = gtk_label_new(_("CSS Theme:"));
+	gtk_widget_set_halign(theme_label, GTK_ALIGN_START);
+	config_widgets.theme_combo = gtk_combo_box_text_new();
+
+	/* Populate provider combo and sync active provider */
+	reload_provider_combo();
+
 	gtk_spin_button_set_value(GTK_SPIN_BUTTON(config_widgets.timeout_spin), socket_timeout);
-	gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(config_widgets.show_in_editor_check), show_in_editor);
 
 	/* Populate theme combo */
-	gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(config_widgets.theme_combo), "Default (Pico.css auto)");
-	gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(config_widgets.theme_combo), "Light");
-	gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(config_widgets.theme_combo), "Dark");
-	gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(config_widgets.theme_combo), "Custom");
+	gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(config_widgets.theme_combo), _("Default (Pico.css auto)"));
+	gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(config_widgets.theme_combo), _("Light"));
+	gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(config_widgets.theme_combo), _("Dark"));
+	gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(config_widgets.theme_combo), _("Custom"));
 
 	if (g_strcmp0(css_theme, "theme-light") == 0)
 		gtk_combo_box_set_active(GTK_COMBO_BOX(config_widgets.theme_combo), 1);
@@ -1664,19 +1757,20 @@ GtkWidget *plugin_configure(GtkDialog *dialog)
 		gtk_combo_box_set_active(GTK_COMBO_BOX(config_widgets.theme_combo), 0);
 
 	/* Custom theme file chooser */
-	GtkWidget *custom_theme_label = gtk_label_new("Custom theme file (CSS):");
+	GtkWidget *custom_theme_label = gtk_label_new(_("Custom theme file (CSS):"));
+	gtk_widget_set_halign(custom_theme_label, GTK_ALIGN_START);
 	config_widgets.custom_theme_chooser = gtk_file_chooser_button_new(
-		"Select Custom Theme CSS File",
+		_("Select Custom Theme CSS File"),
 		GTK_FILE_CHOOSER_ACTION_OPEN);
 
 	/* Add CSS file filter */
 	GtkFileFilter *css_filter = gtk_file_filter_new();
-	gtk_file_filter_set_name(css_filter, "CSS Files (*.css)");
+	gtk_file_filter_set_name(css_filter, _("CSS Files (*.css)"));
 	gtk_file_filter_add_pattern(css_filter, "*.css");
 	gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(config_widgets.custom_theme_chooser), css_filter);
 
 	GtkFileFilter *all_filter = gtk_file_filter_new();
-	gtk_file_filter_set_name(all_filter, "All Files");
+	gtk_file_filter_set_name(all_filter, _("All Files"));
 	gtk_file_filter_add_pattern(all_filter, "*");
 	gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(config_widgets.custom_theme_chooser), all_filter);
 
@@ -1687,26 +1781,63 @@ GtkWidget *plugin_configure(GtkDialog *dialog)
 	}
 
 	gtk_box_pack_start(GTK_BOX(vbox), provider_label, FALSE, FALSE, 0);
-	gtk_box_pack_start(GTK_BOX(vbox), config_widgets.provider_combo, FALSE, FALSE, 0);
-	gtk_box_pack_start(GTK_BOX(vbox), config_widgets.openai_compatible_host_entry, FALSE, FALSE, 0);
-	gtk_box_pack_start(GTK_BOX(vbox), api_key_label, FALSE, FALSE, 0);
-	gtk_box_pack_start(GTK_BOX(vbox), config_widgets.api_key_entry, FALSE, FALSE, 0);
-
-	gtk_box_pack_start(GTK_BOX(hbox), config_widgets.status_icon, FALSE, FALSE, 0);
-	gtk_box_pack_start(GTK_BOX(hbox), config_widgets.check_button, FALSE, FALSE, 0);
-	gtk_box_pack_start(GTK_BOX(vbox), hbox, FALSE, FALSE, 0);
-
+	gtk_box_pack_start(GTK_BOX(vbox), provider_row_hbox, FALSE, FALSE, 0);
 	gtk_box_pack_start(GTK_BOX(vbox), model_label, FALSE, FALSE, 0);
 	gtk_box_pack_start(GTK_BOX(vbox), model_selector_get_widget(config_widgets.model_selector), FALSE, FALSE, 0);
+	GtkWidget *max_response_label = gtk_label_new("Max Response Size (KB, 0 for unlimited):");
+	config_widgets.max_response_spin = gtk_spin_button_new_with_range(0, 65536, 128);
+	gtk_spin_button_set_value(GTK_SPIN_BUTTON(config_widgets.max_response_spin), max_response_kb);
+
+	config_widgets.highlight_math_blocks_check = gtk_check_button_new_with_label("Highlight math blocks with background and monospace font");
+	gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(config_widgets.highlight_math_blocks_check), highlight_math_blocks);
+
+	config_widgets.reload_last_conv_check = gtk_check_button_new_with_label("Reload last conversation at launch");
+	gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(config_widgets.reload_last_conv_check), reload_last_conversation);
+
 	gtk_box_pack_start(GTK_BOX(vbox), timeout_label, FALSE, FALSE, 0);
 	gtk_box_pack_start(GTK_BOX(vbox), config_widgets.timeout_spin, FALSE, FALSE, 0);
-	gtk_box_pack_start(GTK_BOX(vbox), config_widgets.show_in_editor_check, FALSE, FALSE, 0);
+	gtk_box_pack_start(GTK_BOX(vbox), max_response_label, FALSE, FALSE, 0);
+	gtk_box_pack_start(GTK_BOX(vbox), config_widgets.max_response_spin, FALSE, FALSE, 0);
+	gtk_box_pack_start(GTK_BOX(vbox), config_widgets.highlight_math_blocks_check, FALSE, FALSE, 0);
+	gtk_box_pack_start(GTK_BOX(vbox), config_widgets.reload_last_conv_check, FALSE, FALSE, 0);
+	/* Fonts configuration */
+	GtkWidget *fonts_frame = gtk_frame_new(_("Fonts & Sizes"));
+	GtkWidget *fonts_grid = gtk_grid_new();
+	gtk_grid_set_row_spacing(GTK_GRID(fonts_grid), 6);
+	gtk_grid_set_column_spacing(GTK_GRID(fonts_grid), 12);
+	gtk_container_set_border_width(GTK_CONTAINER(fonts_grid), 6);
+
+	GtkWidget *msg_font_label = gtk_label_new(_("Messages:"));
+	gtk_widget_set_halign(msg_font_label, GTK_ALIGN_START);
+	config_widgets.message_font_button = (message_font && *message_font) ?
+		gtk_font_button_new_with_font(message_font) : gtk_font_button_new();
+	gtk_font_chooser_set_show_preview_entry(GTK_FONT_CHOOSER(config_widgets.message_font_button), TRUE);
+
+	GtkWidget *thought_font_label = gtk_label_new(_("Thought process:"));
+	gtk_widget_set_halign(thought_font_label, GTK_ALIGN_START);
+	config_widgets.thought_font_button = (thought_font && *thought_font) ?
+		gtk_font_button_new_with_font(thought_font) : gtk_font_button_new();
+	gtk_font_chooser_set_show_preview_entry(GTK_FONT_CHOOSER(config_widgets.thought_font_button), TRUE);
+
+	GtkWidget *math_font_label = gtk_label_new(_("Math equations:"));
+	gtk_widget_set_halign(math_font_label, GTK_ALIGN_START);
+	config_widgets.math_font_button = (math_font && *math_font) ?
+		gtk_font_button_new_with_font(math_font) : gtk_font_button_new();
+	gtk_font_chooser_set_show_preview_entry(GTK_FONT_CHOOSER(config_widgets.math_font_button), TRUE);
+
+	gtk_grid_attach(GTK_GRID(fonts_grid), msg_font_label, 0, 0, 1, 1);
+	gtk_grid_attach(GTK_GRID(fonts_grid), config_widgets.message_font_button, 1, 0, 1, 1);
+	gtk_grid_attach(GTK_GRID(fonts_grid), thought_font_label, 0, 1, 1, 1);
+	gtk_grid_attach(GTK_GRID(fonts_grid), config_widgets.thought_font_button, 1, 1, 1, 1);
+	gtk_grid_attach(GTK_GRID(fonts_grid), math_font_label, 0, 2, 1, 1);
+	gtk_grid_attach(GTK_GRID(fonts_grid), config_widgets.math_font_button, 1, 2, 1, 1);
+
+	gtk_container_add(GTK_CONTAINER(fonts_frame), fonts_grid);
+	gtk_box_pack_start(GTK_BOX(vbox), fonts_frame, FALSE, FALSE, 0);
 	gtk_box_pack_start(GTK_BOX(vbox), theme_label, FALSE, FALSE, 0);
 	gtk_box_pack_start(GTK_BOX(vbox), config_widgets.theme_combo, FALSE, FALSE, 0);
 	gtk_box_pack_start(GTK_BOX(vbox), custom_theme_label, FALSE, FALSE, 0);
 	gtk_box_pack_start(GTK_BOX(vbox), config_widgets.custom_theme_chooser, FALSE, FALSE, 0);
-
-	g_signal_connect(config_widgets.check_button, "clicked", G_CALLBACK(on_check_button_clicked), NULL);
 
 	g_signal_connect(dialog, "response", G_CALLBACK(on_configure_response), NULL);
 	g_signal_connect(dialog, "unmap", G_CALLBACK(on_configure_dialog_unmap), NULL);

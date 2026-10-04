@@ -32,8 +32,30 @@
 
 G_BEGIN_DECLS
 
+/* Message role enumeration: 0-system, 1-user, 2-AI/assistant */
+typedef enum {
+	AI_ROLE_SYSTEM    = 0,
+	AI_ROLE_USER      = 1,
+	AI_ROLE_ASSISTANT = 2,
+	AI_ROLE_TOOL      = 3,
+	AI_ROLE_ERROR     = 4
+} AiRole;
+
+const gchar *ai_role_to_string(gint role);
+gint ai_role_from_string(const gchar *role_str);
+
+/* Message lifecycle status */
+typedef enum {
+	AI_MESSAGE_STATUS_QUEUED    = 1,
+	AI_MESSAGE_STATUS_SENT      = 2,
+	AI_MESSAGE_STATUS_RECEIVING = 3,
+	AI_MESSAGE_STATUS_COMPLETED = 4,
+	AI_MESSAGE_STATUS_CANCELLED = 5
+} AiMessageStatus;
+
 /* Active runtime state */
 extern gint active_model_id;
+extern gint64 active_conversation_id;
 extern gint64 active_session_id;
 
 typedef struct {
@@ -45,19 +67,28 @@ typedef struct {
 
 typedef struct {
 	gint64 id;
+	gint64 user_id;
 	gchar *title;
 	gint64 created_at;
 	gint64 updated_at;
-} AISessionInfo;
+} AIConversationInfo;
+typedef AIConversationInfo AISessionInfo;
 
 typedef struct {
 	gint64 id;
-	gint64 session_id;
-	gchar *role;
+	gint64 conversation_id;
+	gint role;        /* AiRole: 0-system, 1-user, 2-assistant, 3-tool, 4-error */
 	gchar *content;
 	gint ai_model_id; /* model id associated with the message (user prompt target or AI generator) */
-	gint64 created_at;
+	gint64 first_timestamp;  /* "1st_timestamp": request created time OR 1st token arrival time (epoch ms) */
+	gint64 second_timestamp; /* "2nd_timestamp": time sent after queue OR last token time (epoch ms) */
+	gchar *attach_list;
+	gint status;     /* AiMessageStatus */
+	gint64 created_at; /* compatibility: epoch seconds (first_timestamp / 1000) */
 } AIMessageInfo;
+
+/* Timestamp formatting helper (shared across GTK viewer and HTML export) */
+gchar *ai_sidekick_format_message_timestamp(gint role, gint64 first_ts, gint64 second_ts);
 
 /* Lifecycle */
 gboolean db_init(void);
@@ -74,7 +105,18 @@ AIModelInfo *db_get_model_by_id(gint model_id);
 void db_free_model_info(AIModelInfo *info);
 void update_active_model_id(const gchar *provider, const gchar *model_name);
 
-/* Sessions */
+/* Conversations (formerly Sessions) */
+gint64 db_conversation_create(const gchar *title);
+gboolean db_conversation_delete(gint64 conversation_id);
+gboolean db_conversation_update_title(gint64 conversation_id, const gchar *title);
+AIConversationInfo *db_conversation_get(gint64 conversation_id);
+GList *db_conversation_list(void);
+void db_free_conversation_info(AIConversationInfo *info);
+void db_free_conversation_list(GList *list);
+gint64 db_get_active_conversation_id(void);
+void db_set_active_conversation_id(gint64 conversation_id);
+
+/* Backward compatibility aliases for Sessions */
 gint64 db_session_create(const gchar *title);
 gboolean db_session_delete(gint64 session_id);
 gboolean db_session_update_title(gint64 session_id, const gchar *title);
@@ -86,10 +128,19 @@ gint64 db_get_active_session_id(void);
 void db_set_active_session_id(gint64 session_id);
 
 /* Messages */
-gint64 db_message_add(gint64 session_id, const gchar *role, const gchar *content, gint ai_model_id);
-GList *db_message_list_by_session(gint64 session_id);
+gint64 db_message_add_user_request(gint64 conversation_id, const gchar *content, gint ai_model_id, gint status);
+gint64 db_message_add_response(gint64 request_id, gint64 conversation_id, gint role, const gchar *content,
+                               gint ai_model_id, gint status, gint64 first_token_ts, gint64 last_token_ts);
+gboolean db_message_update_status(gint64 message_id, gint status);
+gboolean db_message_update_tokens(gint64 message_id, gint64 first_token_ts, gint64 last_token_ts);
+gboolean db_message_mark_sent(gint64 message_id, gint64 sent_time_ms);
+GList *db_message_list_by_conversation(gint64 conversation_id);
 void db_free_message_info(AIMessageInfo *info);
 void db_free_message_list(GList *list);
+
+/* Legacy message functions */
+gint64 db_message_add(gint64 session_id, const gchar *role, const gchar *content, gint ai_model_id);
+GList *db_message_list_by_session(gint64 session_id);
 
 G_END_DECLS
 

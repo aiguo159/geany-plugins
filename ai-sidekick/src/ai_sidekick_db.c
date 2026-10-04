@@ -34,6 +34,7 @@
 extern gchar *config_file;
 extern gchar *ai_provider;
 extern gchar *selected_model;
+extern gboolean reload_last_conversation;
 
 #if defined(GEANY_VERSION)
 #include <geanyplugin.h>
@@ -49,6 +50,7 @@ extern GeanyData *geany_data;
 
 /* Active runtime state */
 gint active_model_id = 0;
+gint64 active_conversation_id = 0;
 gint64 active_session_id = 0;
 
 static sqlite3 *db_handle = NULL;
@@ -97,6 +99,215 @@ gboolean db_init_with_path(const gchar *path)
 	return db_init();
 }
 
+static void db_run_migrations(void)
+{
+	if (!db_handle)
+		return;
+
+	sqlite3_stmt *stmt = NULL;
+	gboolean has_sessions = FALSE;
+	gboolean has_conversations = FALSE;
+
+	if (sqlite3_prepare_v2(db_handle, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='sessions';", -1, &stmt, NULL) == SQLITE_OK)
+	{
+		if (sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int(stmt, 0) > 0)
+			has_sessions = TRUE;
+		sqlite3_finalize(stmt);
+	}
+	if (sqlite3_prepare_v2(db_handle, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='conversations';", -1, &stmt, NULL) == SQLITE_OK)
+	{
+		if (sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int(stmt, 0) > 0)
+			has_conversations = TRUE;
+		sqlite3_finalize(stmt);
+	}
+
+	if (has_sessions && !has_conversations)
+	{
+		sqlite3_exec(db_handle, "ALTER TABLE sessions RENAME TO conversations;", NULL, NULL, NULL);
+		has_conversations = TRUE;
+	}
+
+	if (has_conversations)
+	{
+		sqlite3_exec(db_handle, "ALTER TABLE conversations ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1;", NULL, NULL, NULL);
+	}
+
+	gboolean has_messages = FALSE;
+	if (sqlite3_prepare_v2(db_handle, "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='messages';", -1, &stmt, NULL) == SQLITE_OK)
+	{
+		if (sqlite3_step(stmt) == SQLITE_ROW && sqlite3_column_int(stmt, 0) > 0)
+			has_messages = TRUE;
+		sqlite3_finalize(stmt);
+	}
+
+	if (has_messages)
+	{
+		sqlite3_exec(db_handle, "ALTER TABLE messages RENAME COLUMN session_id TO conversation_id;", NULL, NULL, NULL);
+		sqlite3_exec(db_handle, "ALTER TABLE messages ADD COLUMN status INTEGER NOT NULL DEFAULT 4;", NULL, NULL, NULL);
+		sqlite3_exec(db_handle, "ALTER TABLE messages ADD COLUMN \"1st_timestamp\" INTEGER;", NULL, NULL, NULL);
+		sqlite3_exec(db_handle, "ALTER TABLE messages ADD COLUMN \"2nd_timestamp\" INTEGER;", NULL, NULL, NULL);
+		sqlite3_exec(db_handle, "ALTER TABLE messages ADD COLUMN attach_list TEXT;", NULL, NULL, NULL);
+
+		/* Populate 1st_timestamp and 2nd_timestamp from existing legacy columns if present */
+		sqlite3_exec(db_handle,
+			"UPDATE messages SET \"1st_timestamp\" = "
+			"  CASE "
+			"    WHEN \"1st_timestamp\" IS NOT NULL AND \"1st_timestamp\" > 0 THEN \"1st_timestamp\" "
+			"    WHEN role = 2 AND first_token_timestamp IS NOT NULL AND first_token_timestamp > 0 THEN first_token_timestamp "
+			"    WHEN timestamp IS NOT NULL AND timestamp > 0 THEN timestamp "
+			"    WHEN created_at IS NOT NULL THEN created_at * 1000 "
+			"    ELSE (strftime('%s', 'now') * 1000) "
+			"  END "
+			"WHERE \"1st_timestamp\" IS NULL OR \"1st_timestamp\" = 0;", NULL, NULL, NULL);
+
+		sqlite3_exec(db_handle,
+			"UPDATE messages SET \"2nd_timestamp\" = "
+			"  CASE "
+			"    WHEN \"2nd_timestamp\" IS NOT NULL AND \"2nd_timestamp\" > 0 THEN \"2nd_timestamp\" "
+			"    WHEN role = 2 AND last_token_timestamp IS NOT NULL AND last_token_timestamp > 0 THEN last_token_timestamp "
+			"    ELSE NULL "
+			"  END "
+			"WHERE \"2nd_timestamp\" IS NULL;", NULL, NULL, NULL);
+
+		sqlite3_exec(db_handle, "UPDATE messages SET role = 0 WHERE role = 'system';", NULL, NULL, NULL);
+		sqlite3_exec(db_handle, "UPDATE messages SET role = 1 WHERE role = 'user';", NULL, NULL, NULL);
+		sqlite3_exec(db_handle, "UPDATE messages SET role = 2 WHERE role = 'assistant' OR role = 'ai';", NULL, NULL, NULL);
+		sqlite3_exec(db_handle, "UPDATE messages SET role = 3 WHERE role = 'tool';", NULL, NULL, NULL);
+		sqlite3_exec(db_handle, "UPDATE messages SET role = 4 WHERE role = 'error';", NULL, NULL, NULL);
+		sqlite3_exec(db_handle, "UPDATE messages SET content = replace(replace(content, '\\[', '$$'), '\\]', '$$') WHERE content LIKE '%\\[%';", NULL, NULL, NULL);
+		sqlite3_exec(db_handle, "UPDATE messages SET content = replace(replace(content, '\\(', '$'), '\\)', '$') WHERE content LIKE '%\\(%';", NULL, NULL, NULL);
+	}
+}
+
+/* Role conversion helpers */
+const gchar *ai_role_to_string(gint role)
+{
+	switch (role)
+	{
+		case AI_ROLE_SYSTEM:    return "system";
+		case AI_ROLE_USER:      return "user";
+		case AI_ROLE_ASSISTANT: return "assistant";
+		case AI_ROLE_TOOL:      return "tool";
+		case AI_ROLE_ERROR:     return "error";
+		default:                return "user";
+	}
+}
+
+gint ai_role_from_string(const gchar *role_str)
+{
+	if (!role_str)
+		return AI_ROLE_USER;
+	if (g_strcmp0(role_str, "system") == 0)
+		return AI_ROLE_SYSTEM;
+	if (g_strcmp0(role_str, "assistant") == 0 || g_strcmp0(role_str, "ai") == 0)
+		return AI_ROLE_ASSISTANT;
+	if (g_strcmp0(role_str, "tool") == 0)
+		return AI_ROLE_TOOL;
+	if (g_strcmp0(role_str, "error") == 0)
+		return AI_ROLE_ERROR;
+	return AI_ROLE_USER;
+}
+
+gchar *ai_sidekick_format_message_timestamp(gint role, gint64 first_ts, gint64 second_ts)
+{
+	if (first_ts <= 0)
+		return g_strdup("");
+
+	GDateTime *dt = g_date_time_new_from_unix_local(first_ts / 1000);
+	if (!dt)
+		return g_strdup("");
+
+	GDateTime *now = g_date_time_new_now_local();
+	gint y1, m1, d1, y2, m2, d2;
+	g_date_time_get_ymd(dt, &y1, &m1, &d1);
+	g_date_time_get_ymd(now, &y2, &m2, &d2);
+	gboolean is_today = (y1 == y2 && m1 == m2 && d1 == d2);
+	g_date_time_unref(now);
+
+	gchar *time_str = g_date_time_format(dt, "%I:%M:%S%P");
+	gchar *base_str = NULL;
+
+	if (is_today)
+	{
+		base_str = g_strdup(time_str ? time_str : "");
+	}
+	else
+	{
+		gchar *date_str = g_date_time_format(dt, "%x");
+		base_str = g_strdup_printf("%s %s", date_str ? date_str : "", time_str ? time_str : "");
+		g_free(date_str);
+	}
+	g_date_time_unref(dt);
+
+	/* User request queued timestamp: always show sent timestamp if queued (second_ts > 0) */
+	if (role == AI_ROLE_USER)
+	{
+		if (second_ts > 0)
+		{
+			GDateTime *dt2 = g_date_time_new_from_unix_local(second_ts / 1000);
+			if (dt2)
+			{
+				gchar *time_str2 = g_date_time_format(dt2, "%I:%M:%S%P");
+				gchar *full_str = g_strdup_printf("%s / %s", base_str, time_str2 ? time_str2 : "");
+				g_free(time_str2);
+				g_date_time_unref(dt2);
+				g_free(base_str);
+				g_free(time_str);
+				return full_str;
+			}
+		}
+		g_free(time_str);
+		return base_str;
+	}
+	g_free(time_str);
+
+	/* AI response duration suffix: '+15s', '+3m10s', '+1h2m3s' */
+	if (role == AI_ROLE_ASSISTANT || role == AI_ROLE_ERROR)
+	{
+		if (second_ts > 0 && second_ts > first_ts)
+		{
+			gint64 diff_sec = (second_ts - first_ts) / 1000;
+			if (diff_sec > 0)
+			{
+				gchar *suffix = NULL;
+				if (diff_sec < 60)
+				{
+					suffix = g_strdup_printf("+%llds", (long long)diff_sec);
+				}
+				else if (diff_sec < 3600)
+				{
+					gint64 mins = diff_sec / 60;
+					gint64 secs = diff_sec % 60;
+					if (secs > 0)
+						suffix = g_strdup_printf("+%lldm%llds", (long long)mins, (long long)secs);
+					else
+						suffix = g_strdup_printf("+%lldm", (long long)mins);
+				}
+				else
+				{
+					gint64 hours = diff_sec / 3600;
+					gint64 rem = diff_sec % 3600;
+					gint64 mins = rem / 60;
+					gint64 secs = rem % 60;
+					if (secs > 0)
+						suffix = g_strdup_printf("+%lldh%lldm%llds", (long long)hours, (long long)mins, (long long)secs);
+					else if (mins > 0)
+						suffix = g_strdup_printf("+%lldh%lldm", (long long)hours, (long long)mins);
+					else
+						suffix = g_strdup_printf("+%lldh", (long long)hours);
+				}
+
+				gchar *full_str = g_strdup_printf("%s %s", base_str, suffix);
+				g_free(suffix);
+				g_free(base_str);
+				return full_str;
+			}
+		}
+	}
+
+	return base_str;
+}
+
 gboolean db_init(void)
 {
 	if (db_handle)
@@ -132,7 +343,10 @@ gboolean db_init(void)
 	/* Enable foreign key constraints */
 	sqlite3_exec(db_handle, "PRAGMA foreign_keys = ON;", NULL, NULL, NULL);
 
-	/* Create tables */
+	/* Run migrations if updating from previous schema */
+	db_run_migrations();
+
+	/* Create tables (conversations, messages, ai_models aligned with chatty-AI platform) */
 	const char *schema =
 		"CREATE TABLE IF NOT EXISTS ai_models ("
 		"    id INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -141,21 +355,28 @@ gboolean db_init(void)
 		"    created_at INTEGER NOT NULL,"
 		"    UNIQUE(provider, model_name)"
 		");\n"
-		"CREATE TABLE IF NOT EXISTS sessions ("
+		"CREATE TABLE IF NOT EXISTS conversations ("
 		"    id INTEGER PRIMARY KEY AUTOINCREMENT,"
-		"    title TEXT NOT NULL,"
+		"    user_id INTEGER NOT NULL DEFAULT 1,"
+		"    title TEXT NOT NULL DEFAULT 'New Conversation',"
 		"    created_at INTEGER NOT NULL,"
 		"    updated_at INTEGER NOT NULL"
 		");\n"
 		"CREATE TABLE IF NOT EXISTS messages ("
-		"    id INTEGER PRIMARY KEY AUTOINCREMENT,"
-		"    session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,"
-		"    role TEXT NOT NULL,"
+		"    id INTEGER PRIMARY KEY,"
+		"    conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,"
+		"    role INTEGER NOT NULL DEFAULT 1,"
 		"    content TEXT NOT NULL,"
-		"    ai_model_id INTEGER REFERENCES ai_models(id),"
-		"    created_at INTEGER NOT NULL"
+		"    \"1st_timestamp\" INTEGER NOT NULL,"
+		"    \"2nd_timestamp\" INTEGER,"
+		"    attach_list TEXT,"
+		"    status INTEGER NOT NULL DEFAULT 4,"
+		"    ai_model_id INTEGER REFERENCES ai_models(id)"
 		");\n"
-		"CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages(session_id);\n"
+		"CREATE INDEX IF NOT EXISTS idx_conversations_user ON conversations(user_id);\n"
+		"CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id);\n"
+		"CREATE INDEX IF NOT EXISTS idx_messages_status ON messages(status);\n"
+		"CREATE INDEX IF NOT EXISTS idx_messages_role ON messages(role);\n"
 		"CREATE INDEX IF NOT EXISTS idx_ai_models_prov_model ON ai_models(provider, model_name);";
 
 	char *err_msg = NULL;
@@ -169,22 +390,27 @@ gboolean db_init(void)
 		return FALSE;
 	}
 
-	/* Ensure active_session_id is initialized */
-	if (active_session_id <= 0)
+	/* Ensure active_conversation_id is initialized */
+	if (active_conversation_id <= 0)
 	{
-		const char *q_sess = "SELECT id FROM sessions ORDER BY updated_at DESC, id DESC LIMIT 1;";
-		sqlite3_stmt *stmt = NULL;
-		if (sqlite3_prepare_v2(db_handle, q_sess, -1, &stmt, NULL) == SQLITE_OK)
+		if (reload_last_conversation)
 		{
-			if (sqlite3_step(stmt) == SQLITE_ROW)
+			const char *q_conv = "SELECT id FROM conversations ORDER BY updated_at DESC, id DESC LIMIT 1;";
+			sqlite3_stmt *stmt = NULL;
+			if (sqlite3_prepare_v2(db_handle, q_conv, -1, &stmt, NULL) == SQLITE_OK)
 			{
-				active_session_id = sqlite3_column_int64(stmt, 0);
+				if (sqlite3_step(stmt) == SQLITE_ROW)
+				{
+					active_conversation_id = sqlite3_column_int64(stmt, 0);
+					active_session_id = active_conversation_id;
+				}
+				sqlite3_finalize(stmt);
 			}
-			sqlite3_finalize(stmt);
 		}
-		if (active_session_id <= 0)
+		if (active_conversation_id <= 0)
 		{
-			active_session_id = db_session_create("New Session");
+			active_conversation_id = db_conversation_create("New Conversation");
+			active_session_id = active_conversation_id;
 		}
 	}
 
@@ -206,6 +432,7 @@ void db_cleanup(void)
 	}
 	g_free(db_file_path);
 	db_file_path = NULL;
+	active_conversation_id = 0;
 	active_session_id = 0;
 	active_model_id = 0;
 }
@@ -319,117 +546,124 @@ void update_active_model_id(const gchar *provider, const gchar *model_name)
 	}
 }
 
-gint64 db_session_create(const gchar *title)
+/* -------------------------------------------------------------------------- */
+/* Conversations Management (formerly Sessions)                               */
+/* -------------------------------------------------------------------------- */
+
+gint64 db_conversation_create(const gchar *title)
 {
 	if (!db_handle && !db_init())
 		return 0;
 
-	const char *sql = "INSERT INTO sessions (title, created_at, updated_at) VALUES (?, ?, ?);";
+	const char *sql = "INSERT INTO conversations (user_id, title, created_at, updated_at) VALUES (1, ?, ?, ?);";
 	sqlite3_stmt *stmt = NULL;
-	gint64 session_id = 0;
+	gint64 conv_id = 0;
 
 	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
 	{
-		gint64 now = g_get_real_time() / G_USEC_PER_SEC;
-		const gchar *t = (title && *title) ? title : "New Session";
+		gint64 now_ms = g_get_real_time() / 1000;
+		const gchar *t = (title && *title) ? title : "New Conversation";
 		sqlite3_bind_text(stmt, 1, t, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int64(stmt, 2, now);
-		sqlite3_bind_int64(stmt, 3, now);
+		sqlite3_bind_int64(stmt, 2, now_ms);
+		sqlite3_bind_int64(stmt, 3, now_ms);
 
 		if (sqlite3_step(stmt) == SQLITE_DONE)
 		{
-			session_id = sqlite3_last_insert_rowid(db_handle);
+			conv_id = sqlite3_last_insert_rowid(db_handle);
 		}
 		sqlite3_finalize(stmt);
 	}
-	return session_id;
+	return conv_id;
 }
 
-gboolean db_session_update_title(gint64 session_id, const gchar *title)
+gboolean db_conversation_update_title(gint64 conversation_id, const gchar *title)
 {
-	if (!db_handle || session_id <= 0 || !title)
+	if (!db_handle || conversation_id <= 0 || !title)
 		return FALSE;
 
-	const char *sql = "UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?;";
+	const char *sql = "UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?;";
 	sqlite3_stmt *stmt = NULL;
 	gboolean ok = FALSE;
 
 	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
 	{
-		gint64 now = g_get_real_time() / G_USEC_PER_SEC;
+		gint64 now_ms = g_get_real_time() / 1000;
 		sqlite3_bind_text(stmt, 1, title, -1, SQLITE_TRANSIENT);
-		sqlite3_bind_int64(stmt, 2, now);
-		sqlite3_bind_int64(stmt, 3, session_id);
+		sqlite3_bind_int64(stmt, 2, now_ms);
+		sqlite3_bind_int64(stmt, 3, conversation_id);
 		ok = (sqlite3_step(stmt) == SQLITE_DONE);
 		sqlite3_finalize(stmt);
 	}
 	return ok;
 }
 
-gboolean db_session_delete(gint64 session_id)
+gboolean db_conversation_delete(gint64 conversation_id)
 {
-	if (!db_handle || session_id <= 0)
+	if (!db_handle || conversation_id <= 0)
 		return FALSE;
 
-	const char *sql = "DELETE FROM sessions WHERE id = ?;";
+	const char *sql = "DELETE FROM conversations WHERE id = ?;";
 	sqlite3_stmt *stmt = NULL;
 	gboolean ok = FALSE;
 
 	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
 	{
-		sqlite3_bind_int64(stmt, 1, session_id);
+		sqlite3_bind_int64(stmt, 1, conversation_id);
 		ok = (sqlite3_step(stmt) == SQLITE_DONE);
 		sqlite3_finalize(stmt);
 	}
 
-	if (active_session_id == session_id)
+	if (active_conversation_id == conversation_id || active_session_id == conversation_id)
 	{
-		GList *sessions = db_session_list();
-		if (sessions)
+		GList *convs = db_conversation_list();
+		if (convs)
 		{
-			AISessionInfo *first = (AISessionInfo *)sessions->data;
+			AIConversationInfo *first = (AIConversationInfo *)convs->data;
+			active_conversation_id = first->id;
 			active_session_id = first->id;
-			db_free_session_list(sessions);
+			db_free_conversation_list(convs);
 		}
 		else
 		{
-			active_session_id = db_session_create("New Session");
+			active_conversation_id = db_conversation_create("New Conversation");
+			active_session_id = active_conversation_id;
 		}
 	}
 	return ok;
 }
 
-AISessionInfo *db_session_get(gint64 session_id)
+AIConversationInfo *db_conversation_get(gint64 conversation_id)
 {
-	if (!db_handle || session_id <= 0)
+	if (!db_handle || conversation_id <= 0)
 		return NULL;
 
-	const char *sql = "SELECT id, title, created_at, updated_at FROM sessions WHERE id = ? LIMIT 1;";
+	const char *sql = "SELECT id, user_id, title, created_at, updated_at FROM conversations WHERE id = ? LIMIT 1;";
 	sqlite3_stmt *stmt = NULL;
-	AISessionInfo *info = NULL;
+	AIConversationInfo *info = NULL;
 
 	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
 	{
-		sqlite3_bind_int64(stmt, 1, session_id);
+		sqlite3_bind_int64(stmt, 1, conversation_id);
 		if (sqlite3_step(stmt) == SQLITE_ROW)
 		{
-			info = g_new0(AISessionInfo, 1);
+			info = g_new0(AIConversationInfo, 1);
 			info->id = sqlite3_column_int64(stmt, 0);
-			info->title = g_strdup((const gchar *)sqlite3_column_text(stmt, 1));
-			info->created_at = sqlite3_column_int64(stmt, 2);
-			info->updated_at = sqlite3_column_int64(stmt, 3);
+			info->user_id = sqlite3_column_int64(stmt, 1);
+			info->title = g_strdup((const gchar *)sqlite3_column_text(stmt, 2));
+			info->created_at = sqlite3_column_int64(stmt, 3);
+			info->updated_at = sqlite3_column_int64(stmt, 4);
 		}
 		sqlite3_finalize(stmt);
 	}
 	return info;
 }
 
-GList *db_session_list(void)
+GList *db_conversation_list(void)
 {
 	if (!db_handle && !db_init())
 		return NULL;
 
-	const char *sql = "SELECT id, title, created_at, updated_at FROM sessions ORDER BY updated_at DESC, id DESC;";
+	const char *sql = "SELECT id, user_id, title, created_at, updated_at FROM conversations ORDER BY updated_at DESC, id DESC;";
 	sqlite3_stmt *stmt = NULL;
 	GList *list = NULL;
 
@@ -437,11 +671,12 @@ GList *db_session_list(void)
 	{
 		while (sqlite3_step(stmt) == SQLITE_ROW)
 		{
-			AISessionInfo *info = g_new0(AISessionInfo, 1);
+			AIConversationInfo *info = g_new0(AIConversationInfo, 1);
 			info->id = sqlite3_column_int64(stmt, 0);
-			info->title = g_strdup((const gchar *)sqlite3_column_text(stmt, 1));
-			info->created_at = sqlite3_column_int64(stmt, 2);
-			info->updated_at = sqlite3_column_int64(stmt, 3);
+			info->user_id = sqlite3_column_int64(stmt, 1);
+			info->title = g_strdup((const gchar *)sqlite3_column_text(stmt, 2));
+			info->created_at = sqlite3_column_int64(stmt, 3);
+			info->updated_at = sqlite3_column_int64(stmt, 4);
 			list = g_list_append(list, info);
 		}
 		sqlite3_finalize(stmt);
@@ -449,7 +684,7 @@ GList *db_session_list(void)
 	return list;
 }
 
-void db_free_session_info(AISessionInfo *info)
+void db_free_conversation_info(AIConversationInfo *info)
 {
 	if (!info)
 		return;
@@ -457,108 +692,314 @@ void db_free_session_info(AISessionInfo *info)
 	g_free(info);
 }
 
-void db_free_session_list(GList *list)
+void db_free_conversation_list(GList *list)
 {
-	g_list_free_full(list, (GDestroyNotify)db_free_session_info);
+	g_list_free_full(list, (GDestroyNotify)db_free_conversation_info);
 }
 
-gint64 db_get_active_session_id(void)
+gint64 db_get_active_conversation_id(void)
 {
-	if (active_session_id <= 0)
+	if (active_conversation_id <= 0)
 	{
 		if (!db_handle)
 			db_init();
 	}
-	return active_session_id;
+	return active_conversation_id;
+}
+
+void db_set_active_conversation_id(gint64 conversation_id)
+{
+	active_conversation_id = conversation_id;
+	active_session_id = conversation_id;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Backward Compatibility Aliases for Sessions                                */
+/* -------------------------------------------------------------------------- */
+
+gint64 db_session_create(const gchar *title)
+{
+	return db_conversation_create(title);
+}
+
+gboolean db_session_update_title(gint64 session_id, const gchar *title)
+{
+	return db_conversation_update_title(session_id, title);
+}
+
+gboolean db_session_delete(gint64 session_id)
+{
+	return db_conversation_delete(session_id);
+}
+
+AISessionInfo *db_session_get(gint64 session_id)
+{
+	return db_conversation_get(session_id);
+}
+
+GList *db_session_list(void)
+{
+	return db_conversation_list();
+}
+
+void db_free_session_info(AISessionInfo *info)
+{
+	db_free_conversation_info(info);
+}
+
+void db_free_session_list(GList *list)
+{
+	db_free_conversation_list(list);
+}
+
+gint64 db_get_active_session_id(void)
+{
+	return db_get_active_conversation_id();
 }
 
 void db_set_active_session_id(gint64 session_id)
 {
-	active_session_id = session_id;
+	db_set_active_conversation_id(session_id);
 }
 
-gint64 db_message_add(gint64 session_id, const gchar *role, const gchar *content, gint ai_model_id)
+/* -------------------------------------------------------------------------- */
+/* Approach A: Odd/Even Messages Management & Status Tracking                */
+/* -------------------------------------------------------------------------- */
+
+gint64 db_message_add_user_request(gint64 conversation_id, const gchar *content, gint ai_model_id, gint status)
 {
 	if (!content)
 		return 0;
 
-	if (session_id <= 0)
-		session_id = db_get_active_session_id();
+	if (conversation_id <= 0)
+		conversation_id = db_get_active_conversation_id();
 
-	if (session_id <= 0)
+	if (conversation_id <= 0)
 	{
-		session_id = db_session_create("New Session");
-		active_session_id = session_id;
+		conversation_id = db_conversation_create("New Conversation");
+		active_conversation_id = conversation_id;
+		active_session_id = conversation_id;
 	}
 
 	if (!db_handle && !db_init())
 		return 0;
 
-	const char *sql = "INSERT INTO messages (session_id, role, content, ai_model_id, created_at) "
-	                  "VALUES (?, ?, ?, ?, ?);";
+	/* Atomic reservation of next odd ID using BEGIN IMMEDIATE transaction */
+	sqlite3_exec(db_handle, "BEGIN IMMEDIATE;", NULL, NULL, NULL);
+
+	const char *q_max = "SELECT COALESCE(MAX(id), 0) FROM messages;";
 	sqlite3_stmt *stmt = NULL;
-	gint64 msg_id = 0;
-
-	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
+	gint64 max_id = 0;
+	if (sqlite3_prepare_v2(db_handle, q_max, -1, &stmt, NULL) == SQLITE_OK)
 	{
-		gint64 now = g_get_real_time() / G_USEC_PER_SEC;
-		sqlite3_bind_int64(stmt, 1, session_id);
-		sqlite3_bind_text(stmt, 2, role ? role : "user", -1, SQLITE_TRANSIENT);
-		sqlite3_bind_text(stmt, 3, content, -1, SQLITE_TRANSIENT);
-		if (ai_model_id > 0)
-			sqlite3_bind_int(stmt, 4, ai_model_id);
-		else
-			sqlite3_bind_null(stmt, 4);
-		sqlite3_bind_int64(stmt, 5, now);
-
-		if (sqlite3_step(stmt) == SQLITE_DONE)
-		{
-			msg_id = sqlite3_last_insert_rowid(db_handle);
-		}
+		if (sqlite3_step(stmt) == SQLITE_ROW)
+			max_id = sqlite3_column_int64(stmt, 0);
 		sqlite3_finalize(stmt);
 	}
 
-	if (msg_id > 0)
+	/* User messages always get odd numbers: 1, 3, 5, 7... */
+	gint64 user_msg_id = (max_id % 2 == 0) ? (max_id + 1) : (max_id + 2);
+	gint64 now_ms = g_get_real_time() / 1000;
+
+	const char *sql = "INSERT INTO messages (id, conversation_id, role, content, \"1st_timestamp\", \"2nd_timestamp\", status, ai_model_id) "
+	                  "VALUES (?, ?, ?, ?, ?, ?, ?, ?);";
+	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
 	{
-		const char *upd_sql = "UPDATE sessions SET updated_at = ? WHERE id = ?;";
-		if (sqlite3_prepare_v2(db_handle, upd_sql, -1, &stmt, NULL) == SQLITE_OK)
-		{
-			gint64 now = g_get_real_time() / G_USEC_PER_SEC;
-			sqlite3_bind_int64(stmt, 1, now);
-			sqlite3_bind_int64(stmt, 2, session_id);
-			sqlite3_step(stmt);
-			sqlite3_finalize(stmt);
-		}
+		sqlite3_bind_int64(stmt, 1, user_msg_id);
+		sqlite3_bind_int64(stmt, 2, conversation_id);
+		sqlite3_bind_int(stmt, 3, AI_ROLE_USER);
+		sqlite3_bind_text(stmt, 4, content, -1, SQLITE_TRANSIENT);
+		sqlite3_bind_int64(stmt, 5, now_ms);
+		sqlite3_bind_null(stmt, 6); /* 2nd_timestamp is NULL initially */
+		sqlite3_bind_int(stmt, 7, status > 0 ? status : AI_MESSAGE_STATUS_SENT);
+		if (ai_model_id > 0)
+			sqlite3_bind_int(stmt, 8, ai_model_id);
+		else
+			sqlite3_bind_null(stmt, 8);
+
+		sqlite3_step(stmt);
+		sqlite3_finalize(stmt);
 	}
 
-	return msg_id;
+	/* Update conversation updated_at */
+	const char *upd_sql = "UPDATE conversations SET updated_at = ? WHERE id = ?;";
+	if (sqlite3_prepare_v2(db_handle, upd_sql, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		sqlite3_bind_int64(stmt, 1, now_ms);
+		sqlite3_bind_int64(stmt, 2, conversation_id);
+		sqlite3_step(stmt);
+		sqlite3_finalize(stmt);
+	}
+
+	sqlite3_exec(db_handle, "COMMIT;", NULL, NULL, NULL);
+	return user_msg_id;
 }
 
-GList *db_message_list_by_session(gint64 session_id)
+gint64 db_message_add_response(gint64 request_id, gint64 conversation_id, gint role, const gchar *content,
+                               gint ai_model_id, gint status, gint64 first_token_ts, gint64 last_token_ts)
+{
+	if (!content)
+		return 0;
+
+	if (conversation_id <= 0)
+		conversation_id = db_get_active_conversation_id();
+
+	if (!db_handle && !db_init())
+		return 0;
+
+	/* Responses are even numbered and paired to request_id + 1 */
+	gint64 response_id = (request_id > 0) ? (request_id + 1) : 0;
+	if (response_id <= 0)
+	{
+		const char *q_max = "SELECT COALESCE(MAX(id), 0) FROM messages;";
+		sqlite3_stmt *stmt = NULL;
+		gint64 max_id = 0;
+		if (sqlite3_prepare_v2(db_handle, q_max, -1, &stmt, NULL) == SQLITE_OK)
+		{
+			if (sqlite3_step(stmt) == SQLITE_ROW)
+				max_id = sqlite3_column_int64(stmt, 0);
+			sqlite3_finalize(stmt);
+		}
+		response_id = (max_id % 2 == 1) ? (max_id + 1) : (max_id + 2);
+	}
+
+	gint64 now_ms = g_get_real_time() / 1000;
+	gint64 first_ts = (first_token_ts > 0) ? first_token_ts : (last_token_ts > 0 ? last_token_ts : now_ms);
+	gint64 second_ts = (last_token_ts > 0) ? last_token_ts : first_ts;
+
+	sqlite3_stmt *stmt = NULL;
+	const char *sql = "INSERT INTO messages (id, conversation_id, role, content, \"1st_timestamp\", \"2nd_timestamp\", status, ai_model_id) "
+	                  "VALUES (?, ?, ?, ?, ?, ?, ?, ?);";
+	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		sqlite3_bind_int64(stmt, 1, response_id);
+		sqlite3_bind_int64(stmt, 2, conversation_id);
+		sqlite3_bind_int(stmt, 3, role);
+		sqlite3_bind_text(stmt, 4, content, -1, SQLITE_TRANSIENT);
+		sqlite3_bind_int64(stmt, 5, first_ts);
+		sqlite3_bind_int64(stmt, 6, second_ts);
+		sqlite3_bind_int(stmt, 7, status > 0 ? status : AI_MESSAGE_STATUS_COMPLETED);
+		if (ai_model_id > 0)
+			sqlite3_bind_int(stmt, 8, ai_model_id);
+		else
+			sqlite3_bind_null(stmt, 8);
+
+		sqlite3_step(stmt);
+		sqlite3_finalize(stmt);
+	}
+
+	/* Update conversation updated_at */
+	const char *upd_sql = "UPDATE conversations SET updated_at = ? WHERE id = ?;";
+	if (sqlite3_prepare_v2(db_handle, upd_sql, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		sqlite3_bind_int64(stmt, 1, second_ts);
+		sqlite3_bind_int64(stmt, 2, conversation_id);
+		sqlite3_step(stmt);
+		sqlite3_finalize(stmt);
+	}
+
+	return response_id;
+}
+
+gboolean db_message_update_status(gint64 message_id, gint status)
+{
+	if (!db_handle || message_id <= 0)
+		return FALSE;
+
+	const char *sql = "UPDATE messages SET status = ? WHERE id = ?;";
+	sqlite3_stmt *stmt = NULL;
+	gboolean ok = FALSE;
+
+	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		sqlite3_bind_int(stmt, 1, status);
+		sqlite3_bind_int64(stmt, 2, message_id);
+		ok = (sqlite3_step(stmt) == SQLITE_DONE);
+		sqlite3_finalize(stmt);
+	}
+	return ok;
+}
+
+gboolean db_message_update_tokens(gint64 message_id, gint64 first_token_ts, gint64 last_token_ts)
+{
+	if (!db_handle || message_id <= 0)
+		return FALSE;
+
+	const char *sql = "UPDATE messages SET \"1st_timestamp\" = ?, \"2nd_timestamp\" = ? WHERE id = ?;";
+	sqlite3_stmt *stmt = NULL;
+	gboolean ok = FALSE;
+
+	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		if (first_token_ts > 0)
+			sqlite3_bind_int64(stmt, 1, first_token_ts);
+		else
+			sqlite3_bind_null(stmt, 1);
+		if (last_token_ts > 0)
+			sqlite3_bind_int64(stmt, 2, last_token_ts);
+		else
+			sqlite3_bind_null(stmt, 2);
+		sqlite3_bind_int64(stmt, 3, message_id);
+		ok = (sqlite3_step(stmt) == SQLITE_DONE);
+		sqlite3_finalize(stmt);
+	}
+	return ok;
+}
+
+gboolean db_message_mark_sent(gint64 message_id, gint64 sent_time_ms)
+{
+	if (!db_handle || message_id <= 0)
+		return FALSE;
+
+	const char *sql = "UPDATE messages SET \"2nd_timestamp\" = ?, status = ? WHERE id = ?;";
+	sqlite3_stmt *stmt = NULL;
+	gboolean ok = FALSE;
+
+	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		sqlite3_bind_int64(stmt, 1, sent_time_ms);
+		sqlite3_bind_int(stmt, 2, AI_MESSAGE_STATUS_SENT);
+		sqlite3_bind_int64(stmt, 3, message_id);
+		ok = (sqlite3_step(stmt) == SQLITE_DONE);
+		sqlite3_finalize(stmt);
+	}
+	return ok;
+}
+
+GList *db_message_list_by_conversation(gint64 conversation_id)
 {
 	if (!db_handle && !db_init())
 		return NULL;
 
-	const char *sql = "SELECT id, session_id, role, content, ai_model_id, created_at "
-	                  "FROM messages WHERE session_id = ? ORDER BY id ASC;";
+	const char *sql = "SELECT id, conversation_id, role, content, ai_model_id, \"1st_timestamp\", "
+	                  "\"2nd_timestamp\", status, attach_list "
+	                  "FROM messages WHERE conversation_id = ? ORDER BY id ASC;";
 	sqlite3_stmt *stmt = NULL;
 	GList *list = NULL;
 
 	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
 	{
-		sqlite3_bind_int64(stmt, 1, session_id);
+		sqlite3_bind_int64(stmt, 1, conversation_id);
 		while (sqlite3_step(stmt) == SQLITE_ROW)
 		{
 			AIMessageInfo *info = g_new0(AIMessageInfo, 1);
 			info->id = sqlite3_column_int64(stmt, 0);
-			info->session_id = sqlite3_column_int64(stmt, 1);
-			info->role = g_strdup((const gchar *)sqlite3_column_text(stmt, 2));
+			info->conversation_id = sqlite3_column_int64(stmt, 1);
+			info->role = sqlite3_column_int(stmt, 2);
 			info->content = g_strdup((const gchar *)sqlite3_column_text(stmt, 3));
 			if (sqlite3_column_type(stmt, 4) != SQLITE_NULL)
 				info->ai_model_id = sqlite3_column_int(stmt, 4);
 			else
 				info->ai_model_id = 0;
-			info->created_at = sqlite3_column_int64(stmt, 5);
+			info->first_timestamp = sqlite3_column_int64(stmt, 5);
+			if (sqlite3_column_type(stmt, 6) != SQLITE_NULL)
+				info->second_timestamp = sqlite3_column_int64(stmt, 6);
+			else
+				info->second_timestamp = 0;
+			info->status = sqlite3_column_int(stmt, 7);
+			if (sqlite3_column_type(stmt, 8) != SQLITE_NULL)
+				info->attach_list = g_strdup((const gchar *)sqlite3_column_text(stmt, 8));
+			info->created_at = info->first_timestamp / 1000;
 			list = g_list_append(list, info);
 		}
 		sqlite3_finalize(stmt);
@@ -570,12 +1011,34 @@ void db_free_message_info(AIMessageInfo *info)
 {
 	if (!info)
 		return;
-	g_free(info->role);
 	g_free(info->content);
+	g_free(info->attach_list);
 	g_free(info);
 }
 
 void db_free_message_list(GList *list)
 {
 	g_list_free_full(list, (GDestroyNotify)db_free_message_info);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Legacy Wrappers for Messages                                               */
+/* -------------------------------------------------------------------------- */
+
+gint64 db_message_add(gint64 session_id, const gchar *role, const gchar *content, gint ai_model_id)
+{
+	gint r = ai_role_from_string(role);
+	if (r == AI_ROLE_USER)
+	{
+		return db_message_add_user_request(session_id, content, ai_model_id, AI_MESSAGE_STATUS_COMPLETED);
+	}
+	else
+	{
+		return db_message_add_response(0, session_id, r, content, ai_model_id, AI_MESSAGE_STATUS_COMPLETED, 0, 0);
+	}
+}
+
+GList *db_message_list_by_session(gint64 session_id)
+{
+	return db_message_list_by_conversation(session_id);
 }

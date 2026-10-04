@@ -13,14 +13,17 @@ int main(int argc, char *argv[])
 	gtk_init(&argc, &argv);
 
 	const char *paths[] = {
-		"src/.libs/ai_sidekick.so",
-		"../src/.libs/ai_sidekick.so",
+		g_getenv("AI_SIDEKICK_SO"),
 		"/opt/lib/geany/ai_sidekick.so",
+		"../src/.libs/ai_sidekick.so",
+		"src/.libs/ai_sidekick.so",
 		NULL
 	};
 	GModule *mod = NULL;
-	for (int i = 0; paths[i] != NULL; i++)
+	for (int i = 0; i < (int)(sizeof(paths) / sizeof(paths[0])); i++)
 	{
+		if (!paths[i] || !*paths[i])
+			continue;
 		mod = g_module_open(paths[i], G_MODULE_BIND_LAZY);
 		if (mod)
 		{

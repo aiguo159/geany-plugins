@@ -1,0 +1,85 @@
+/*
+ *      ai_sidekick_provider.h
+ *
+ *      Copyright 2025-2026 AI-Sidekick Authors
+ *
+ *      This program is free software; you can redistribute it and/or modify
+ *      it under the terms of the GNU General Public License as published by
+ *      the Free Software Foundation; either version 2 of the License, or
+ *      (at your option) any later version.
+ *
+ *      This program is distributed in the hope that it will be useful,
+ *      but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *      MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *      GNU General Public License for more details.
+ *
+ *      You should have received a copy of the GNU General Public License
+ *      along with this program; if not, write to the Free Software
+ *      Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston,
+ *      MA 02110-1301, USA.
+ */
+
+#ifndef AI_SIDEKICK_PROVIDER_H
+#define AI_SIDEKICK_PROVIDER_H
+
+#include <gtk/gtk.h>
+#include <glib.h>
+#include <libsoup/soup.h>
+
+typedef struct _AIProviderConfig {
+	gchar *name;             /* User-specified unique display name */
+	gchar *type;             /* Protocol: "Google Gemini", "OpenAI", "Claude", "Kimi", "OpenAI-compatible" */
+	gchar *api_key;          /* API key */
+	gchar *host;             /* Server URL/host (for OpenAI-compatible) */
+	gboolean check_passed;   /* TRUE if check succeeded, FALSE if failed/untested */
+	GList *models;           /* GList of gchar* model names */
+	GList *allowed_models;   /* GList of gchar* allowed model names; if NULL, all models are allowed */
+	gchar *selected_model;   /* Currently selected model */
+} AIProviderConfig;
+
+extern GList *provider_configs;
+
+/* Lifecycle and accessors */
+AIProviderConfig *ai_provider_config_new(const gchar *name, const gchar *type, const gchar *api_key, const gchar *host);
+void ai_provider_config_free(AIProviderConfig *prov);
+void ai_providers_clear(void);
+void ai_provider_add(AIProviderConfig *prov);
+gboolean ai_provider_remove_by_name(const gchar *name);
+AIProviderConfig *ai_provider_find_by_name(const gchar *name);
+gboolean ai_provider_name_exists(const gchar *name);
+gboolean ai_provider_key_pair_exists(const gchar *type, const gchar *api_key, const gchar *exclude_name, gchar **out_existing_name);
+
+const gchar *ai_sidekick_get_provider_type(const gchar *name_or_type);
+const gchar *ai_sidekick_get_provider_host(const gchar *name);
+GList *ai_provider_get_default_models(const gchar *type);
+GList *copy_string_list(GList *src);
+
+/* Persistence */
+void ai_providers_load(GKeyFile *kf);
+void ai_providers_save(GKeyFile *kf);
+
+/* Connection checking */
+typedef void (*AICheckCallback)(gboolean success, const gchar *err_msg, GList *models, gpointer user_data);
+
+void ai_sidekick_check_connection_async(SoupSession *session,
+                                        const gchar *type,
+                                        const gchar *api_key,
+                                        const gchar *host,
+                                        GCancellable *cancellable,
+                                        AICheckCallback callback,
+                                        gpointer user_data);
+
+/* Dialogs */
+typedef void (*AIProviderUpdatedCallback)(gpointer user_data);
+
+gboolean show_add_provider_dialog(GtkWindow *parent,
+                                  SoupSession *session,
+                                  AIProviderUpdatedCallback on_updated,
+                                  gpointer user_data);
+
+void show_manage_providers_dialog(GtkWindow *parent,
+                                  SoupSession *session,
+                                  AIProviderUpdatedCallback on_updated,
+                                  gpointer user_data);
+
+#endif /* AI_SIDEKICK_PROVIDER_H */

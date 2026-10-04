@@ -1,0 +1,66 @@
+/*
+ *      ai_sidekick_viewer.h
+ *
+ *      Copyright 2026 Your Name <your.email@example.com>
+ *
+ *      This program is free software; you can redistribute it and/or modify
+ *      it under the terms of the GNU General Public License as published by
+ *      the Free Software Foundation; either version 2 of the License, or
+ *      (at your option) any later version.
+ *
+ *      This program is distributed in the hope that it will be useful,
+ *      but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *      MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *      GNU General Public License for more details.
+ *
+ *      You should have received a copy of the GNU General Public License
+ *      along with this program; if not, write to the Free Software
+ *      Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston,
+ *      MA 02110-1301, USA.
+ */
+
+#ifndef AI_SIDEKICK_VIEWER_H
+#define AI_SIDEKICK_VIEWER_H
+
+#include <gtk/gtk.h>
+
+G_BEGIN_DECLS
+
+typedef struct _AiSidekickViewer AiSidekickViewer;
+
+struct _AiSidekickViewer {
+	const gchar *name;
+
+	/* Create and return the scrollable container widget */
+	GtkWidget *(*create_widget)(void);
+
+	/* Message lifecycle hooks */
+	void (*append_user_message)(const gchar *id_str, const gchar *raw_text, gboolean is_queued, const gchar *timestamp);
+	void (*append_ai_placeholder)(const gchar *id_str, const gchar *timestamp);
+	void (*update_ai_stream)(const gchar *id_str, const gchar *chunk_text, const gchar *full_accumulated_text);
+	void (*finalize_ai_message)(const gchar *id_str, const gchar *final_text, gboolean was_aborted);
+	void (*update_message_timestamp)(const gchar *id_str, const gchar *timestamp);
+	void (*remove_queued_message)(const gchar *id_str);
+
+	/* Theme and layout */
+	void (*apply_theme)(const gchar *theme_name);
+	void (*set_hide_thoughts)(gboolean hide);
+	void (*clear)(void);
+	void (*destroy)(void);
+};
+
+/* Core controller callbacks invoked by viewers */
+void ai_sidekick_chat_stop_active(void);
+void ai_sidekick_chat_cancel_queued(const gchar *id_str);
+void ai_sidekick_chat_open_browser(const gchar *raw_text, gboolean full_session);
+void ai_sidekick_chat_open_rich_preview(const gchar *raw_text);
+
+/* Viewer factory */
+AiSidekickViewer *ai_sidekick_viewer_gtk_get(void);
+#if defined(HAVE_WEBKIT2GTK)
+AiSidekickViewer *ai_sidekick_viewer_webkit_get(void);
+#endif
+
+G_END_DECLS
+
+#endif /* AI_SIDEKICK_VIEWER_H */

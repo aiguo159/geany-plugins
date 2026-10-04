@@ -132,10 +132,7 @@ gchar *get_theme_path(const gchar *theme_name)
 gchar *load_theme_css(const gchar *theme_name)
 {
 	if (!theme_name || !*theme_name)
-	{
-		g_warning("load_theme_css called with empty theme_name");
 		return g_strdup("");
-	}
 
 	DBG_FMT_LOG("load_theme_css: theme_name=%s", theme_name);
 
@@ -355,11 +352,14 @@ GString *build_html_header(void)
 		"  .thinking-block { margin: 0.5rem 0 1rem 0; padding: 0.5rem 0.8rem; background: rgba(128, 128, 128, 0.08); border-left: 3px solid var(--muted-color, #888); border-radius: 4px; font-size: 0.9em; }"
 		"  .thinking-block summary { cursor: pointer; font-weight: 600; color: var(--muted-color, #888); user-select: none; margin-bottom: 0.4rem; }"
 		"  .thinking-content { font-style: italic; color: var(--muted-color, #888); white-space: pre-wrap; }"
+		"  mjx-container[jax='CHTML'][display='true'] { margin: 0.5em 0 !important; }"
+		"  .math-block { margin: 0.5em 0; }"
 		"</style>");
 
 	/* Load and inject custom theme CSS */
-	gchar *theme_css = load_theme_css(css_theme);
-	DBG_FMT_LOG("Loading theme: %s (CSS length: %zu)", css_theme ? css_theme : "NULL",
+	const gchar *theme = (css_theme && *css_theme) ? css_theme : "theme-default";
+	gchar *theme_css = load_theme_css(theme);
+	DBG_FMT_LOG("Loading theme: %s (CSS length: %zu)", theme,
 	            theme_css ? strlen(theme_css) : 0);
 	if (theme_css && *theme_css)
 	{
@@ -367,10 +367,6 @@ GString *build_html_header(void)
 		g_string_append(header, theme_css);
 		g_string_append(header, "</style>");
 		g_free(theme_css);
-	}
-	else
-	{
-		g_warning("No theme CSS loaded for: %s", css_theme ? css_theme : "NULL");
 	}
 
 	g_string_append(header,
@@ -413,7 +409,20 @@ GString *build_html_header(void)
 		"    article.innerHTML = '<header><div><strong>AI Assistant</strong>' + dotsSvg + stopBtn + '</div><small>' + (timestamp || '') + '</small></header><div class=\"message-content\" id=\"content-' + id + '\"></div>';"
 		"    const target = document.body || document.documentElement;"
 		"    if (target) {"
-		"      target.appendChild(article);"
+		"      let userMsg = null;"
+		"      if (id.startsWith('a_')) {"
+		"        userMsg = document.getElementById('msg-u_' + id.substring(2));"
+		"      } else if (id.startsWith('msg_')) {"
+		"        const num = parseInt(id.substring(4), 10);"
+		"        if (num > 1) {"
+		"          userMsg = document.getElementById('msg-msg_' + (num - 1)) || document.getElementById('msg-' + (num - 1));"
+		"        }"
+		"      }"
+		"      if (userMsg && userMsg.nextSibling) {"
+		"        target.insertBefore(article, userMsg.nextSibling);"
+		"      } else {"
+		"        target.appendChild(article);"
+		"      }"
 		"      window.scrollTo(0, document.body ? document.body.scrollHeight : 0);"
 		"    }"
 		"  },"
@@ -506,6 +515,49 @@ GString *build_html_header(void)
 	return header;
 }
 
+static gchar *render_convert_think_tags(const gchar *text)
+{
+	if (!text || !*text)
+		return g_strdup("");
+
+	if (!strstr(text, "<think>"))
+		return g_strdup(text);
+
+	GString *out = g_string_sized_new(strlen(text) + 128);
+	const gchar *p = text;
+
+	while (*p)
+	{
+		const gchar *t_start = strstr(p, "<think>");
+		if (!t_start)
+		{
+			g_string_append(out, p);
+			break;
+		}
+
+		if (t_start > p)
+			g_string_append_len(out, p, t_start - p);
+
+		const gchar *t_end = strstr(t_start + 7, "</think>");
+		if (t_end)
+		{
+			g_string_append(out, "<details class=\"thinking-block\"><summary>🧠 Thinking Process</summary><div class=\"thinking-content\">");
+			g_string_append_len(out, t_start + 7, t_end - (t_start + 7));
+			g_string_append(out, "</div></details>");
+			p = t_end + 8;
+		}
+		else
+		{
+			g_string_append(out, "<details class=\"thinking-block\"><summary>🧠 Thinking Process</summary><div class=\"thinking-content\">");
+			g_string_append(out, t_start + 7);
+			g_string_append(out, "</div></details>");
+			break;
+		}
+	}
+
+	return g_string_free(out, FALSE);
+}
+
 /* Professional markdown-to-HTML converter with table and footnote support */
 gchar *markdown_to_html(const gchar *markdown_text)
 {
@@ -526,6 +578,10 @@ gchar *markdown_to_html(const gchar *markdown_text)
 	{
 		enhanced_markdown = g_strdup(markdown_text);
 	}
+
+	gchar *think_converted = render_convert_think_tags(enhanced_markdown);
+	g_free(enhanced_markdown);
+	enhanced_markdown = think_converted;
 
 #ifndef FULL_PRICE
 	/* Use Discount library (same as markdown plugin in fast mode) */

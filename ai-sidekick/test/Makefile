@@ -19,12 +19,13 @@ BUILD_DIR ?= $(GP_BLD)/ai-sidekick/test
 endif
 
 GLIB_FLAGS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_PATH) pkg-config --cflags --libs glib-2.0 gmodule-2.0 sqlite3)
-GEANY_FLAGS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_PATH) pkg-config --cflags --libs gtk+-3.0 geany gmodule-2.0 sqlite3)
+GEANY_FLAGS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_PATH) pkg-config --cflags --libs gtk+-3.0 geany gmodule-2.0 sqlite3 libsoup-3.0 json-glib-1.0)
 
 UNIT_TESTS := \
 	unit/test_markdown_features \
 	unit/test_mathjax \
-	unit/test_db_sessions
+	unit/test_db_sessions \
+	unit/test_gtk_viewer_and_export
 
 INTEGRATION_TESTS := \
 	integration/test_modular_split \
@@ -32,7 +33,9 @@ INTEGRATION_TESTS := \
 	integration/test_provider_switch \
 	integration/test_cancel \
 	integration/test_theme_switching \
-	integration/test_streaming_queue
+	integration/test_streaming_queue \
+	integration/test_rich_viewer_fallback \
+	integration/test_multi_provider_management
 
 ALL_TESTS := $(UNIT_TESTS) $(INTEGRATION_TESTS)
 ALL_TEST_BINS := $(addprefix $(BUILD_DIR)/,$(ALL_TESTS))
@@ -54,6 +57,9 @@ $(BUILD_DIR)/unit/test_mathjax: $(SRCDIR)/unit/test_mathjax.c | $(BUILD_DIR)/uni
 
 $(BUILD_DIR)/unit/test_db_sessions: $(SRCDIR)/unit/test_db_sessions.c $(SRC_PLUGIN_DIR)/src/ai_sidekick_db.c | $(BUILD_DIR)/unit
 	$(CC) $(CFLAGS) -I$(SRC_PLUGIN_DIR)/src $^ -o $@ $(GLIB_FLAGS)
+
+$(BUILD_DIR)/unit/test_gtk_viewer_and_export: $(SRCDIR)/unit/test_gtk_viewer_and_export.c | $(BUILD_DIR)/unit
+	$(CC) $(CFLAGS) $< -o $@ $(GEANY_FLAGS)
 
 # Integration test rules
 $(BUILD_DIR)/integration/%: $(SRCDIR)/integration/%.c | $(BUILD_DIR)/integration

@@ -1,12 +1,44 @@
 #!/bin/bash
 # ==============================================================================
-# AI-Sidekick Plugin - Unified Test Suite Runner
+# AI-Sidekick Plugin - Unified Test Suite Runner (Out-of-Tree Aware)
 # ==============================================================================
 
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$SCRIPT_DIR"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." 2>/dev/null && pwd)"
+
+# Resolve out-of-tree build directory following project convention
+if [ -z "${BUILD_DIR:-}" ]; then
+	if [ -d "$PROJECT_ROOT/bld-geany-plugins" ]; then
+		BUILD_DIR="$PROJECT_ROOT/bld-geany-plugins/ai-sidekick/test"
+	else
+		BUILD_DIR="$SCRIPT_DIR/build"
+	fi
+fi
+
+mkdir -p "$BUILD_DIR/unit" "$BUILD_DIR/integration"
+
+# Resolve built ai_sidekick.so path (prefer out-of-tree build, then installed, then in-tree)
+if [ -z "${AI_SIDEKICK_SO:-}" ]; then
+	if [ -f "$PROJECT_ROOT/bld-geany-plugins/ai-sidekick/src/.libs/ai_sidekick.so" ]; then
+		export AI_SIDEKICK_SO="$PROJECT_ROOT/bld-geany-plugins/ai-sidekick/src/.libs/ai_sidekick.so"
+	elif [ -f "/opt/lib/geany/ai_sidekick.so" ]; then
+		export AI_SIDEKICK_SO="/opt/lib/geany/ai_sidekick.so"
+	elif [ -f "$SCRIPT_DIR/../src/.libs/ai_sidekick.so" ]; then
+		export AI_SIDEKICK_SO="$SCRIPT_DIR/../src/.libs/ai_sidekick.so"
+	fi
+fi
+
+if [ -z "${AI_SIDEKICK_WEBKIT_SO:-}" ]; then
+	if [ -f "$PROJECT_ROOT/bld-geany-plugins/ai-sidekick/src/.libs/ai_sidekick_webkit.so" ]; then
+		export AI_SIDEKICK_WEBKIT_SO="$PROJECT_ROOT/bld-geany-plugins/ai-sidekick/src/.libs/ai_sidekick_webkit.so"
+	elif [ -f "/opt/lib/geany-plugins/ai_sidekick_webkit.so" ]; then
+		export AI_SIDEKICK_WEBKIT_SO="/opt/lib/geany-plugins/ai_sidekick_webkit.so"
+	elif [ -f "$SCRIPT_DIR/../src/.libs/ai_sidekick_webkit.so" ]; then
+		export AI_SIDEKICK_WEBKIT_SO="$SCRIPT_DIR/../src/.libs/ai_sidekick_webkit.so"
+	fi
+fi
 
 GREEN='\033[0;32m'
 RED='\033[0;31m'
@@ -18,13 +50,14 @@ FAILED=0
 TOTAL=0
 
 run_test() {
-	local test_bin="$1"
+	local rel_path="$1"
 	local test_name="$2"
+	local test_bin="$BUILD_DIR/$rel_path"
 	TOTAL=$((TOTAL + 1))
 
 	printf "${BLUE}[RUNNING]${NC} %s...\n" "$test_name"
 	if [ ! -x "$test_bin" ]; then
-		make -s "$test_bin"
+		make -C "$SCRIPT_DIR" BUILD_DIR="$BUILD_DIR" -s "$test_bin"
 	fi
 
 	local output
@@ -43,6 +76,10 @@ run_test() {
 echo "======================================================================"
 echo "          AI-Sidekick Plugin Test Suite Execution"
 echo "======================================================================"
+echo "Build Directory: $BUILD_DIR"
+if [ -n "${AI_SIDEKICK_SO:-}" ]; then
+	echo "Plugin Module:   $AI_SIDEKICK_SO"
+fi
 echo ""
 
 # Unit tests
@@ -50,6 +87,7 @@ echo "--- 1. Unit Tests ---"
 run_test "unit/test_markdown_features" "Markdown & Table Processing (unit)"
 run_test "unit/test_mathjax" "MathJax HTML Structure (unit)"
 run_test "unit/test_db_sessions" "SQLite DB, Model Mapping & Sessions (unit)"
+run_test "unit/test_gtk_viewer_and_export" "GTK Viewer, Pango Markdown & Math Export (unit)"
 
 echo ""
 echo "--- 2. Integration Tests ---"
@@ -59,6 +97,8 @@ run_test "integration/test_provider_switch" "Provider Switching & Model Isolatio
 run_test "integration/test_cancel" "Preferences Dialog Cancel Safety (integration)"
 run_test "integration/test_theme_switching" "Theme Switching & Dynamic Display Reload (integration)"
 run_test "integration/test_streaming_queue" "Streaming Response, Queue & Interactive Controls (integration)"
+run_test "integration/test_rich_viewer_fallback" "On-Demand Rich WebKit Viewer & Fallback (integration)"
+run_test "integration/test_multi_provider_management" "Multi-Provider Management & Filtering (integration)"
 
 echo "======================================================================"
 echo "                         Test Results Summary"

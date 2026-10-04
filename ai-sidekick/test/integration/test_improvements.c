@@ -108,14 +108,17 @@ int main(int argc, char *argv[])
 	gtk_init(&argc, &argv);
 
 	const char *paths[] = {
-		"src/.libs/ai_sidekick.so",
-		"../src/.libs/ai_sidekick.so",
+		g_getenv("AI_SIDEKICK_SO"),
 		"/opt/lib/geany/ai_sidekick.so",
+		"../src/.libs/ai_sidekick.so",
+		"src/.libs/ai_sidekick.so",
 		NULL
 	};
 	GModule *mod = NULL;
-	for (int i = 0; paths[i] != NULL; i++)
+	for (int i = 0; i < (int)(sizeof(paths) / sizeof(paths[0])); i++)
 	{
+		if (!paths[i] || !*paths[i])
+			continue;
 		mod = g_module_open(paths[i], G_MODULE_BIND_LAZY);
 		if (mod)
 			break;
@@ -185,6 +188,18 @@ int main(int argc, char *argv[])
 	g_assert(!has_max_items_label);
 	g_print("PASS: 'Model Dropdown Max Items' input is removed from UI!\n");
 
+	/* Verify "Show in Editor Panel" is NOT in the UI */
+	gboolean has_show_in_editor = find_widget_by_text(cfg_widget, "Show in Editor Panel");
+	g_print("Has 'Show in Editor Panel' in UI: %d\n", has_show_in_editor);
+	g_assert(!has_show_in_editor);
+	g_print("PASS: 'Show in Editor Panel' checkbox is removed from UI!\n");
+
+	/* Verify "Fonts & Sizes" frame is present in UI */
+	gboolean has_fonts_frame = find_widget_by_text(cfg_widget, "Fonts & Sizes");
+	g_print("Has 'Fonts & Sizes' in UI: %d\n", has_fonts_frame);
+	g_assert(has_fonts_frame);
+	g_print("PASS: 'Fonts & Sizes' frame is present in UI!\n");
+
 	GtkWidget *model_btn = find_child_by_type(cfg_widget, GTK_TYPE_TOGGLE_BUTTON);
 	g_assert(model_btn != NULL);
 	g_print("Found ModelSelector header button: %p\n", model_btn);
@@ -215,9 +230,10 @@ int main(int argc, char *argv[])
 	g_print("Selected popup window: %p\n", popup_win);
 	print_widget_tree(popup_win, 0);
 
-	/* Search for close button inside popup_win */
+	/* Search for refresh and close buttons inside popup_win */
 	GtkWidget *search_entry = NULL;
 	GtkWidget *close_x_btn = NULL;
+	GtkWidget *refresh_btn = NULL;
 	GList *queue = g_list_append(NULL, popup_win);
 	while (queue)
 	{
@@ -230,6 +246,8 @@ int main(int argc, char *argv[])
 			const gchar *tooltip = gtk_widget_get_tooltip_text(curr);
 			if (tooltip && strstr(tooltip, "Close"))
 				close_x_btn = curr;
+			else if (tooltip && strstr(tooltip, "Refresh"))
+				refresh_btn = curr;
 		}
 		if (GTK_IS_CONTAINER(curr))
 		{
@@ -241,7 +259,20 @@ int main(int argc, char *argv[])
 	}
 	g_assert(search_entry != NULL);
 	g_assert(close_x_btn != NULL);
-	g_print("Found search entry (%p) and Close 'X' button (%p)!\n", search_entry, close_x_btn);
+	g_assert(refresh_btn != NULL);
+	g_print("Found search entry (%p), Refresh button (%p) and Close 'X' button (%p)!\n",
+	        search_entry, refresh_btn, close_x_btn);
+
+	/* Verify ordering: Refresh button is before Close button */
+	GtkWidget *filter_box = gtk_widget_get_parent(close_x_btn);
+	g_assert(filter_box != NULL);
+	g_assert(gtk_widget_get_parent(refresh_btn) == filter_box);
+	GList *fb_children = gtk_container_get_children(GTK_CONTAINER(filter_box));
+	gint refresh_pos = g_list_index(fb_children, refresh_btn);
+	gint close_pos = g_list_index(fb_children, close_x_btn);
+	g_list_free(fb_children);
+	g_assert_cmpint(refresh_pos, <, close_pos);
+	g_print("PASS: Refresh button is positioned in front of Close button!\n");
 
 	/* Click Close 'X' button */
 	g_print("Clicking Close 'X' button...\n");

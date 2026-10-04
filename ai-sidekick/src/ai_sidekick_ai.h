@@ -40,6 +40,9 @@ void ai_send_prompt(const gchar *message, AiResponseCallback callback, gpointer 
 /* Streaming prompt dispatcher with GCancellable */
 void ai_send_prompt_stream(const gchar *message, GCancellable *cancellable, AiStreamCallback callback, gpointer user_data);
 
+/* Streaming prompt dispatcher with GCancellable and conversation history */
+void ai_send_prompt_stream_with_history(const gchar *message, GList *history, GCancellable *cancellable, AiStreamCallback callback, gpointer user_data);
+
 /* Direct convenience function that forwards response to chat panel */
 void send_to_ai(const gchar *message);
 

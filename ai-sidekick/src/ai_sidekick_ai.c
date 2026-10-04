@@ -27,6 +27,7 @@
 #include "ai_sidekick_pref.h"
 #include "ai_sidekick_ai.h"
 #include "ai_sidekick_chat.h"
+#include "ai_sidekick_db.h"
 
 typedef struct {
 	AiResponseCallback callback;
@@ -97,6 +98,7 @@ static void on_ai_response_received(GObject *session, GAsyncResult *result, gpoi
 	JsonNode *root = json_parser_get_root(parser);
 	JsonObject *obj = json_node_get_object(root);
 	const gchar *provider = ai_provider;
+	const gchar *type = ai_sidekick_get_provider_type(provider);
 	gchar *ai_message = NULL;
 
 	/* Check for provider error response */
@@ -128,7 +130,7 @@ static void on_ai_response_received(GObject *session, GAsyncResult *result, gpoi
 		return;
 	}
 
-	if (g_strcmp0(provider, "Google Gemini") == 0)
+	if (g_strcmp0(type, "Google Gemini") == 0)
 	{
 		if (json_object_has_member(obj, "candidates"))
 		{
@@ -153,7 +155,7 @@ static void on_ai_response_received(GObject *session, GAsyncResult *result, gpoi
 			}
 		}
 	}
-	else if (g_strcmp0(provider, "Claude") == 0)
+	else if (g_strcmp0(type, "Claude") == 0)
 	{
 		if (json_object_has_member(obj, "content"))
 		{
@@ -161,8 +163,8 @@ static void on_ai_response_received(GObject *session, GAsyncResult *result, gpoi
 			for (guint i = 0; i < json_array_get_length(contents); i++)
 			{
 				JsonObject *item = json_array_get_object_element(contents, i);
-				const gchar *type = json_object_has_member(item, "type") ? json_object_get_string_member(item, "type") : "";
-				if (g_strcmp0(type, "text") == 0 && json_object_has_member(item, "text"))
+				const gchar *item_type = json_object_has_member(item, "type") ? json_object_get_string_member(item, "type") : "";
+				if (g_strcmp0(item_type, "text") == 0 && json_object_has_member(item, "text"))
 				{
 					const gchar *text = json_object_get_string_member(item, "text");
 					if (ai_message == NULL)
@@ -215,7 +217,7 @@ static void on_ai_response_received(GObject *session, GAsyncResult *result, gpoi
 }
 
 static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, const gchar *key,
-                                     const gchar *host, const gchar *message, gboolean stream,
+                                     const gchar *host, const gchar *message, GList *history, gboolean stream,
                                      gchar **out_url)
 {
 	SoupMessage *msg = NULL;
@@ -224,7 +226,18 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 	if (!provider || !*provider || !model || !*model)
 		return NULL;
 
-	if (g_strcmp0(provider, "Google Gemini") == 0)
+	/* Get the last up to 10 messages from history */
+	GList *recent_history = NULL;
+	guint history_len = g_list_length(history);
+	if (history_len > 10)
+		recent_history = g_list_nth(history, history_len - 10);
+	else
+		recent_history = history;
+
+	const gchar *type = ai_sidekick_get_provider_type(provider);
+	const gchar *eff_host = (host && *host) ? host : ai_sidekick_get_provider_host(provider);
+
+	if (g_strcmp0(type, "Google Gemini") == 0)
 	{
 		if (stream)
 			url = g_strdup_printf("https://generativelanguage.googleapis.com/v1beta/models/%s:streamGenerateContent?alt=sse&key=%s",
@@ -239,7 +252,40 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 		json_builder_begin_object(builder);
 		json_builder_set_member_name(builder, "contents");
 		json_builder_begin_array(builder);
+
+		const gchar *last_role = NULL;
+		for (GList *iter = recent_history; iter != NULL; iter = iter->next)
+		{
+			AIMessageInfo *m = (AIMessageInfo *)iter->data;
+			if (!m || !m->content || !*m->content)
+				continue;
+			if (m->role != AI_ROLE_USER && m->role != AI_ROLE_ASSISTANT)
+				continue;
+			const gchar *role_str = (m->role == AI_ROLE_ASSISTANT) ? "model" : "user";
+			if (!last_role && strcmp(role_str, "user") != 0)
+				continue;
+			if (last_role && strcmp(last_role, role_str) == 0)
+				continue;
+
+			json_builder_begin_object(builder);
+			json_builder_set_member_name(builder, "role");
+			json_builder_add_string_value(builder, role_str);
+			json_builder_set_member_name(builder, "parts");
+			json_builder_begin_array(builder);
+			json_builder_begin_object(builder);
+			json_builder_set_member_name(builder, "text");
+			json_builder_add_string_value(builder, m->content);
+			json_builder_end_object(builder);
+			json_builder_end_array(builder);
+			json_builder_end_object(builder);
+
+			last_role = role_str;
+		}
+
+		/* Append current user prompt */
 		json_builder_begin_object(builder);
+		json_builder_set_member_name(builder, "role");
+		json_builder_add_string_value(builder, "user");
 		json_builder_set_member_name(builder, "parts");
 		json_builder_begin_array(builder);
 		json_builder_begin_object(builder);
@@ -248,7 +294,16 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 		json_builder_end_object(builder);
 		json_builder_end_array(builder);
 		json_builder_end_object(builder);
+
 		json_builder_end_array(builder);
+		if (max_tokens > 0)
+		{
+			json_builder_set_member_name(builder, "generationConfig");
+			json_builder_begin_object(builder);
+			json_builder_set_member_name(builder, "maxOutputTokens");
+			json_builder_add_int_value(builder, max_tokens);
+			json_builder_end_object(builder);
+		}
 		json_builder_end_object(builder);
 
 		JsonGenerator *gen = json_generator_new();
@@ -259,7 +314,7 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 		g_object_unref(gen);
 		g_object_unref(builder);
 	}
-	else if (g_strcmp0(provider, "OpenAI") == 0)
+	else if (g_strcmp0(type, "OpenAI") == 0)
 	{
 		url = g_strdup("https://api.openai.com/v1/chat/completions");
 		msg = soup_message_new("POST", url);
@@ -271,6 +326,11 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 		json_builder_begin_object(builder);
 		json_builder_set_member_name(builder, "model");
 		json_builder_add_string_value(builder, model);
+		if (max_tokens > 0)
+		{
+			json_builder_set_member_name(builder, "max_tokens");
+			json_builder_add_int_value(builder, max_tokens);
+		}
 		if (stream)
 		{
 			json_builder_set_member_name(builder, "stream");
@@ -278,6 +338,23 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 		}
 		json_builder_set_member_name(builder, "messages");
 		json_builder_begin_array(builder);
+
+		for (GList *iter = recent_history; iter != NULL; iter = iter->next)
+		{
+			AIMessageInfo *m = (AIMessageInfo *)iter->data;
+			if (!m || !m->content || !*m->content)
+				continue;
+			if (m->role != AI_ROLE_USER && m->role != AI_ROLE_ASSISTANT && m->role != AI_ROLE_SYSTEM)
+				continue;
+
+			json_builder_begin_object(builder);
+			json_builder_set_member_name(builder, "role");
+			json_builder_add_string_value(builder, (m->role == AI_ROLE_ASSISTANT) ? "assistant" : ((m->role == AI_ROLE_SYSTEM) ? "system" : "user"));
+			json_builder_set_member_name(builder, "content");
+			json_builder_add_string_value(builder, m->content);
+			json_builder_end_object(builder);
+		}
+
 		json_builder_begin_object(builder);
 		json_builder_set_member_name(builder, "role");
 		json_builder_add_string_value(builder, "user");
@@ -295,7 +372,7 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 		g_object_unref(gen);
 		g_object_unref(builder);
 	}
-	else if (g_strcmp0(provider, "Claude") == 0)
+	else if (g_strcmp0(type, "Claude") == 0)
 	{
 		url = g_strdup("https://api.anthropic.com/v1/messages");
 		msg = soup_message_new("POST", url);
@@ -307,7 +384,7 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 		json_builder_set_member_name(builder, "model");
 		json_builder_add_string_value(builder, model);
 		json_builder_set_member_name(builder, "max_tokens");
-		json_builder_add_int_value(builder, 4096);
+		json_builder_add_int_value(builder, max_tokens > 0 ? max_tokens : 4096);
 		if (stream)
 		{
 			json_builder_set_member_name(builder, "stream");
@@ -315,6 +392,31 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 		}
 		json_builder_set_member_name(builder, "messages");
 		json_builder_begin_array(builder);
+
+		const gchar *last_role = NULL;
+		for (GList *iter = recent_history; iter != NULL; iter = iter->next)
+		{
+			AIMessageInfo *m = (AIMessageInfo *)iter->data;
+			if (!m || !m->content || !*m->content)
+				continue;
+			if (m->role != AI_ROLE_USER && m->role != AI_ROLE_ASSISTANT)
+				continue;
+			const gchar *role_str = (m->role == AI_ROLE_ASSISTANT) ? "assistant" : "user";
+			if (!last_role && strcmp(role_str, "user") != 0)
+				continue;
+			if (last_role && strcmp(last_role, role_str) == 0)
+				continue;
+
+			json_builder_begin_object(builder);
+			json_builder_set_member_name(builder, "role");
+			json_builder_add_string_value(builder, role_str);
+			json_builder_set_member_name(builder, "content");
+			json_builder_add_string_value(builder, m->content);
+			json_builder_end_object(builder);
+
+			last_role = role_str;
+		}
+
 		json_builder_begin_object(builder);
 		json_builder_set_member_name(builder, "role");
 		json_builder_add_string_value(builder, "user");
@@ -332,7 +434,7 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 		g_object_unref(gen);
 		g_object_unref(builder);
 	}
-	else if (g_strcmp0(provider, "Kimi") == 0)
+	else if (g_strcmp0(type, "Kimi") == 0)
 	{
 		url = g_strdup("https://api.moonshot.cn/v1/chat/completions");
 		msg = soup_message_new("POST", url);
@@ -344,6 +446,11 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 		json_builder_begin_object(builder);
 		json_builder_set_member_name(builder, "model");
 		json_builder_add_string_value(builder, model);
+		if (max_tokens > 0)
+		{
+			json_builder_set_member_name(builder, "max_tokens");
+			json_builder_add_int_value(builder, max_tokens);
+		}
 		if (stream)
 		{
 			json_builder_set_member_name(builder, "stream");
@@ -351,6 +458,23 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 		}
 		json_builder_set_member_name(builder, "messages");
 		json_builder_begin_array(builder);
+
+		for (GList *iter = recent_history; iter != NULL; iter = iter->next)
+		{
+			AIMessageInfo *m = (AIMessageInfo *)iter->data;
+			if (!m || !m->content || !*m->content)
+				continue;
+			if (m->role != AI_ROLE_USER && m->role != AI_ROLE_ASSISTANT && m->role != AI_ROLE_SYSTEM)
+				continue;
+
+			json_builder_begin_object(builder);
+			json_builder_set_member_name(builder, "role");
+			json_builder_add_string_value(builder, (m->role == AI_ROLE_ASSISTANT) ? "assistant" : ((m->role == AI_ROLE_SYSTEM) ? "system" : "user"));
+			json_builder_set_member_name(builder, "content");
+			json_builder_add_string_value(builder, m->content);
+			json_builder_end_object(builder);
+		}
+
 		json_builder_begin_object(builder);
 		json_builder_set_member_name(builder, "role");
 		json_builder_add_string_value(builder, "user");
@@ -368,9 +492,9 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 		g_object_unref(gen);
 		g_object_unref(builder);
 	}
-	else if (g_strcmp0(provider, "OpenAI-compatible") == 0)
+	else if (g_strcmp0(type, "OpenAI-compatible") == 0)
 	{
-		const gchar *h = (host && *host) ? host : "localhost:11434";
+		const gchar *h = (eff_host && *eff_host) ? eff_host : "localhost:11434";
 		if (g_str_has_prefix(h, "http://") || g_str_has_prefix(h, "https://"))
 			url = g_strdup_printf("%s/v1/chat/completions", h);
 		else
@@ -385,6 +509,11 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 		json_builder_begin_object(builder);
 		json_builder_set_member_name(builder, "model");
 		json_builder_add_string_value(builder, model);
+		if (max_tokens > 0)
+		{
+			json_builder_set_member_name(builder, "max_tokens");
+			json_builder_add_int_value(builder, max_tokens);
+		}
 		if (stream)
 		{
 			json_builder_set_member_name(builder, "stream");
@@ -392,6 +521,23 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 		}
 		json_builder_set_member_name(builder, "messages");
 		json_builder_begin_array(builder);
+
+		for (GList *iter = recent_history; iter != NULL; iter = iter->next)
+		{
+			AIMessageInfo *m = (AIMessageInfo *)iter->data;
+			if (!m || !m->content || !*m->content)
+				continue;
+			if (m->role != AI_ROLE_USER && m->role != AI_ROLE_ASSISTANT && m->role != AI_ROLE_SYSTEM)
+				continue;
+
+			json_builder_begin_object(builder);
+			json_builder_set_member_name(builder, "role");
+			json_builder_add_string_value(builder, (m->role == AI_ROLE_ASSISTANT) ? "assistant" : ((m->role == AI_ROLE_SYSTEM) ? "system" : "user"));
+			json_builder_set_member_name(builder, "content");
+			json_builder_add_string_value(builder, m->content);
+			json_builder_end_object(builder);
+		}
+
 		json_builder_begin_object(builder);
 		json_builder_set_member_name(builder, "role");
 		json_builder_add_string_value(builder, "user");
@@ -454,7 +600,9 @@ static gchar *parse_token_from_sse_json(const gchar *provider, const gchar *json
 		return result;
 	}
 
-	if (g_strcmp0(provider, "Google Gemini") == 0)
+	const gchar *type = ai_sidekick_get_provider_type(provider);
+
+	if (g_strcmp0(type, "Google Gemini") == 0)
 	{
 		if (json_object_has_member(obj, "candidates"))
 		{
@@ -491,13 +639,13 @@ static gchar *parse_token_from_sse_json(const gchar *provider, const gchar *json
 			}
 		}
 	}
-	else if (g_strcmp0(provider, "Claude") == 0)
+	else if (g_strcmp0(type, "Claude") == 0)
 	{
 		if (json_object_has_member(obj, "delta"))
 		{
 			JsonObject *delta = json_object_get_object_member(obj, "delta");
-			const gchar *type = json_object_has_member(delta, "type") ? json_object_get_string_member(delta, "type") : "";
-			if (g_strcmp0(type, "text_delta") == 0 && json_object_has_member(delta, "text"))
+			const gchar *delta_type = json_object_has_member(delta, "type") ? json_object_get_string_member(delta, "type") : "";
+			if (g_strcmp0(delta_type, "text_delta") == 0 && json_object_has_member(delta, "text"))
 			{
 				const gchar *text = json_object_get_string_member(delta, "text");
 				if (in_reasoning_io && *in_reasoning_io)
@@ -589,6 +737,7 @@ typedef struct {
 	gboolean in_reasoning;
 	guint http_status;
 	GString *error_accumulator;
+	gsize total_bytes;
 } StreamContext;
 
 static void free_stream_ctx(StreamContext *ctx)
@@ -808,12 +957,30 @@ static void on_stream_line_ready(GObject *stream, GAsyncResult *result, gpointer
 		gchar *token = parse_token_from_sse_json(ctx->provider, data, &ctx->in_reasoning, &is_err);
 		if (token)
 		{
+			ctx->total_bytes += strlen(token);
 			if (ctx->callback)
 				ctx->callback(token, FALSE, is_err, FALSE, ctx->user_data);
 			g_free(token);
 			if (is_err)
 			{
 				g_free(line);
+				free_stream_ctx(ctx);
+				return;
+			}
+
+			if (max_response_kb > 0 && ctx->total_bytes >= ((gsize)max_response_kb * 1024))
+			{
+				g_free(line);
+				if (ctx->in_reasoning)
+				{
+					ctx->in_reasoning = FALSE;
+					if (ctx->callback)
+						ctx->callback("</think>", FALSE, FALSE, FALSE, ctx->user_data);
+				}
+				if (ctx->callback)
+					ctx->callback("\n\n[Max response length reached]", FALSE, FALSE, FALSE, ctx->user_data);
+				if (ctx->callback)
+					ctx->callback(NULL, TRUE, FALSE, FALSE, ctx->user_data);
 				free_stream_ctx(ctx);
 				return;
 			}
@@ -852,10 +1019,10 @@ static void on_stream_line_ready(GObject *stream, GAsyncResult *result, gpointer
 	                                    ctx->cancellable, on_stream_line_ready, ctx);
 }
 
-void ai_send_prompt_stream(const gchar *message, GCancellable *cancellable, AiStreamCallback callback, gpointer user_data)
+void ai_send_prompt_stream_with_history(const gchar *message, GList *history, GCancellable *cancellable, AiStreamCallback callback, gpointer user_data)
 {
 	gchar *url = NULL;
-	SoupMessage *msg = build_ai_message(ai_provider, selected_model, api_key, openai_compatible_host, message, TRUE, &url);
+	SoupMessage *msg = build_ai_message(ai_provider, selected_model, api_key, openai_compatible_host, message, history, TRUE, &url);
 	if (!msg || !url)
 	{
 		if (callback)
@@ -876,10 +1043,15 @@ void ai_send_prompt_stream(const gchar *message, GCancellable *cancellable, AiSt
 	g_free(url);
 }
 
+void ai_send_prompt_stream(const gchar *message, GCancellable *cancellable, AiStreamCallback callback, gpointer user_data)
+{
+	ai_send_prompt_stream_with_history(message, NULL, cancellable, callback, user_data);
+}
+
 void ai_send_prompt(const gchar *message, AiResponseCallback callback, gpointer user_data)
 {
 	gchar *url = NULL;
-	SoupMessage *msg = build_ai_message(ai_provider, selected_model, api_key, openai_compatible_host, message, FALSE, &url);
+	SoupMessage *msg = build_ai_message(ai_provider, selected_model, api_key, openai_compatible_host, message, NULL, FALSE, &url);
 	if (!msg || !url)
 	{
 		if (callback)

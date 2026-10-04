@@ -28,33 +28,44 @@
 #include "ai_sidekick_render.h"
 #include "ai_sidekick_ai.h"
 #include "ai_sidekick_chat.h"
-#include <webkit2/webkit2.h>
-
-
+#include "ai_sidekick_viewer.h"
+#include "ai_sidekick_viewer_gtk.h"
+#include "ai_sidekick_export.h"
+#include "ai_sidekick_db.h"
+#include <string.h>
 
 static GtkWidget *ai_chat_panel = NULL;
 static GtkWidget *chat_textview = NULL;
 static GtkWidget *chat_input_textview = NULL;
 static GtkWidget *chat_input_scroll = NULL;
 static GString *chat_history = NULL;
+static AiSidekickViewer *current_viewer = NULL;
 
 typedef struct {
 	guint64 id;
+	gint64 conversation_id;
+	gint64 db_msg_id;
 	gchar *user_id;
 	gchar *ai_id;
 	gchar *message;
 	gchar *timestamp;
+	gint64 created_ts;
 } QueuedRequest;
 
 static GQueue *request_queue = NULL;
 static gboolean is_ai_busy = FALSE;
 static guint64 active_request_id = 0;
+static gint64 active_req_conv_id = 0;
+static gint64 active_db_msg_id = 0;
+static gint64 active_first_token_ts = 0;
 static GCancellable *active_cancellable = NULL;
 static GString *active_stream_accumulator = NULL;
 static guint64 next_seq_id = 1;
 
 static void on_send_button_clicked(GtkButton *button, gpointer user_data);
 static void dispatch_next_queued_request(void);
+static void dispatch_ai_request(guint64 req_id, gint64 conv_id, gint64 db_msg_id, const gchar *message, const gchar *timestamp);
+static void chat_panel_load_active_conversation(void);
 
 GtkWidget *chat_panel_get_widget(void)
 {
@@ -70,99 +81,31 @@ void reparent_chat_panel(void)
 	if (parent)
 		gtk_container_remove(GTK_CONTAINER(parent), ai_chat_panel);
 
-	GtkNotebook *notebook;
-	if (show_in_editor)
-	{
-		notebook = GTK_NOTEBOOK(geany_data->main_widgets->notebook);
-		gint page_num = gtk_notebook_insert_page(notebook, ai_chat_panel, gtk_label_new(_("AI Chat")), -1);
-		gtk_widget_show_all(GTK_WIDGET(notebook));
-		gtk_notebook_set_current_page(notebook, page_num);
-		gtk_widget_grab_focus(ai_chat_panel);
-	}
-	else
-	{
-		notebook = GTK_NOTEBOOK(geany_data->main_widgets->message_window_notebook);
-		gint page_num = gtk_notebook_append_page(notebook, ai_chat_panel, gtk_label_new(_("AI Chat")));
-		gtk_widget_show_all(GTK_WIDGET(notebook));
-		gtk_notebook_set_current_page(notebook, page_num);
-		gtk_widget_grab_focus(ai_chat_panel);
-	}
+	GtkNotebook *notebook = GTK_NOTEBOOK(geany_data->main_widgets->message_window_notebook);
+	gint page_num = gtk_notebook_append_page(notebook, ai_chat_panel, gtk_label_new(_("AI Chat")));
+	gtk_widget_show_all(GTK_WIDGET(notebook));
+	gtk_notebook_set_current_page(notebook, page_num);
+	gtk_widget_grab_focus(ai_chat_panel);
 }
 
-/* Reload the chat display with current theme */
 void reload_chat_display(void)
 {
-	if (!chat_history || !chat_textview)
+	if (current_viewer && current_viewer->apply_theme)
 	{
-		DBG_STR_LOG("reload_chat_display: chat_history or chat_textview is NULL");
-		return;
+		current_viewer->apply_theme(css_theme);
 	}
-
-	const gchar *body_start = strstr(chat_history->str, "</head><body>");
-	if (!body_start || strstr(body_start + strlen("</head><body>"), "<article") == NULL)
+	if (!is_ai_busy && current_viewer && current_viewer->clear && active_conversation_id > 0)
 	{
-		DBG_STR_LOG("reload_chat_display: no articles yet, rebuilding header only");
-		g_string_free(chat_history, TRUE);
-		chat_history = build_html_header();
-		GString *complete_html = g_string_new(chat_history->str);
-		g_string_append(complete_html, "</body></html>");
-		webkit_web_view_load_html(WEBKIT_WEB_VIEW(chat_textview), complete_html->str, NULL);
-		g_string_free(complete_html, TRUE);
-		return;
+		current_viewer->clear();
+		chat_panel_load_active_conversation();
 	}
-
-	body_start += strlen("</head><body>");
-
-	/* Save all article content */
-	gchar *articles = g_strdup(body_start);
-	gchar *end_pos = strstr(articles, "<script>");
-	if (end_pos)
-		*end_pos = '\0';
-	end_pos = strstr(articles, "</body>");
-	if (end_pos)
-		*end_pos = '\0';
-
-	DBG_FMT_LOG("reload_chat_display: extracted %zu bytes of article content", strlen(articles));
-
-	/* Rebuild chat_history with new theme header */
-	g_string_free(chat_history, TRUE);
-	chat_history = build_html_header();
-
-	/* Append saved articles */
-	g_string_append(chat_history, articles);
-	g_free(articles);
-
-	/* Create complete HTML for display */
-	GString *complete_html = g_string_new(chat_history->str);
-	g_string_append(complete_html,
-		"<script>"
-		"  // Apply syntax highlighting\n"
-		"  if (window.hljs) {\n"
-		"    document.querySelectorAll('pre code:not(.hljs)').forEach(block => {\n"
-		"      hljs.highlightElement(block);\n"
-		"    });\n"
-		"  }\n"
-		"  // Typeset math\n"
-		"  if (window.MathJax && MathJax.typesetPromise) {\n"
-		"    MathJax.typesetPromise().catch(err => console.log('MathJax error:', err));\n"
-		"  }\n"
-		"  // Auto-scroll to bottom\n"
-		"  window.scrollTo(0, document.body.scrollHeight);\n"
-		"</script>"
-		"</body></html>"
-	);
-
-	webkit_web_view_load_html(WEBKIT_WEB_VIEW(chat_textview), complete_html->str, NULL);
-	g_string_free(complete_html, TRUE);
 }
 
-/* Apply a theme and reload the chat display */
 void chat_apply_theme(const gchar *theme_name)
 {
 	if (!theme_name || !*theme_name)
 		return;
 
-	/* Handle custom theme */
 	if (g_strcmp0(theme_name, "theme-custom") == 0)
 	{
 		if (!custom_theme_file || !validate_custom_theme(custom_theme_file))
@@ -198,123 +141,157 @@ void chat_apply_theme(const gchar *theme_name)
 	reload_chat_display();
 }
 
-static void on_js_evaluate_finished(GObject *source_object, GAsyncResult *res, gpointer user_data)
+/* -------------------------------------------------------------------------- */
+/* Controller Callbacks for Viewers                                           */
+/* -------------------------------------------------------------------------- */
+
+void ai_sidekick_chat_stop_active(void)
 {
-	GError *error = NULL;
-#if WEBKIT_CHECK_VERSION(2, 40, 0)
-	JSCValue *value = webkit_web_view_evaluate_javascript_finish(WEBKIT_WEB_VIEW(source_object), res, &error);
-#else
-	WebKitJavascriptResult *result = webkit_web_view_run_javascript_finish(WEBKIT_WEB_VIEW(source_object), res, &error);
-#endif
-	if (error)
+	if (is_ai_busy && active_cancellable)
 	{
-		g_warning("WebKit JS execution error: %s (script: %s)", error->message, (const gchar *)user_data);
-		g_error_free(error);
+		g_cancellable_cancel(active_cancellable);
 	}
-#if WEBKIT_CHECK_VERSION(2, 40, 0)
-	if (value)
-		g_object_unref(value);
-#else
-	if (result)
-		webkit_javascript_result_unref(result);
-#endif
-	g_free(user_data);
 }
 
-static void run_js(const gchar *format, ...) G_GNUC_PRINTF(1, 2);
-
-static void run_js(const gchar *format, ...)
+void ai_sidekick_chat_cancel_queued(const gchar *id_str)
 {
-	if (!chat_textview)
+	if (!id_str || !request_queue)
 		return;
 
-	va_list args;
-	va_start(args, format);
-	gchar *script = g_strdup_vprintf(format, args);
-	va_end(args);
-
-#if WEBKIT_CHECK_VERSION(2, 40, 0)
-	webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(chat_textview), script, -1, NULL, NULL, NULL,
-	                                    on_js_evaluate_finished, g_strdup(script));
-#else
-	webkit_web_view_run_javascript(WEBKIT_WEB_VIEW(chat_textview), script, NULL,
-	                               on_js_evaluate_finished, g_strdup(script));
-#endif
-	g_free(script);
-}
-
-static gchar *json_escape_string(const gchar *str)
-{
-	if (!str)
-		return g_strdup("\"\"");
-	JsonNode *node = json_node_new(JSON_NODE_VALUE);
-	json_node_set_string(node, str);
-	JsonGenerator *gen = json_generator_new();
-	json_generator_set_root(gen, node);
-	gchar *res = json_generator_to_data(gen, NULL);
-	json_node_free(node);
-	g_object_unref(gen);
-	return res ? res : g_strdup("\"\"");
-}
-
-static gchar *format_thinking_tags(const gchar *text)
-{
-	if (!text)
-		return g_strdup("");
-
-	const gchar *open_tag = "<think>";
-	const gchar *close_tag = "</think>";
-	const gchar *start = strstr(text, open_tag);
-	if (!start)
-		return g_strdup(text);
-
-	GString *out = g_string_new("");
-	const gchar *cur = text;
-	while ((start = strstr(cur, open_tag)) != NULL)
+	GList *iter = request_queue->head;
+	while (iter)
 	{
-		g_string_append_len(out, cur, start - cur);
-		const gchar *end = strstr(start + 7, close_tag);
-		if (end)
+		QueuedRequest *req = (QueuedRequest *)iter->data;
+		if (g_strcmp0(req->user_id, id_str) == 0)
 		{
-			gchar *thought = g_strndup(start + 7, end - (start + 7));
-			g_strstrip(thought);
-			g_string_append_printf(out,
-				"<details class=\"thinking-block\" open><summary>Thinking</summary><div class=\"thinking-content\">%s</div></details>\n\n",
-				thought);
-			g_free(thought);
-			cur = end + 8;
-		}
-		else
-		{
-			gchar *thought = g_strdup(start + 7);
-			g_string_append_printf(out,
-				"<details class=\"thinking-block\" open><summary>Thinking...</summary><div class=\"thinking-content\">%s</div></details>",
-				thought);
-			g_free(thought);
-			cur = text + strlen(text);
+			if (req->db_msg_id > 0)
+			{
+				db_message_update_status(req->db_msg_id, AI_MESSAGE_STATUS_CANCELLED);
+			}
+			g_queue_delete_link(request_queue, iter);
+			g_free(req->user_id);
+			g_free(req->ai_id);
+			g_free(req->message);
+			g_free(req->timestamp);
+			g_free(req);
 			break;
 		}
+		iter = iter->next;
 	}
-	if (*cur)
-		g_string_append(out, cur);
 
-	return g_string_free(out, FALSE);
+	if (current_viewer && current_viewer->remove_queued_message)
+		current_viewer->remove_queued_message(id_str);
 }
 
-static void dispatch_ai_request(guint64 req_id, const gchar *message, const gchar *timestamp);
+void ai_sidekick_chat_open_browser(const gchar *raw_text, gboolean full_session)
+{
+	GtkWidget *toplevel = ai_chat_panel ? gtk_widget_get_toplevel(ai_chat_panel) : NULL;
+	GtkWindow *parent = GTK_IS_WINDOW(toplevel) ? GTK_WINDOW(toplevel) : NULL;
+
+	if (full_session)
+	{
+		GList *messages = db_message_list_by_conversation(active_conversation_id);
+		AIConversationInfo *cinfo = db_conversation_get(active_conversation_id);
+		const gchar *title = (cinfo && cinfo->title) ? cinfo->title : "AI-Sidekick Full Session";
+
+		ai_sidekick_export_conversation_and_open_browser(parent, messages, title);
+
+		if (cinfo)
+			db_free_conversation_info(cinfo);
+		db_free_message_list(messages);
+	}
+	else
+	{
+		ai_sidekick_export_and_open_browser(parent, raw_text ? raw_text : "", "AI-Sidekick Message Preview");
+	}
+}
+
+typedef GtkWidget *(*AiWebKitPreviewFunc)(GtkWindow *, const gchar *, const gchar *);
+static GModule *webkit_module = NULL;
+static AiWebKitPreviewFunc fn_webkit_preview = NULL;
+
+void ai_sidekick_chat_open_rich_preview(const gchar *raw_text)
+{
+	GtkWidget *toplevel = ai_chat_panel ? gtk_widget_get_toplevel(ai_chat_panel) : NULL;
+	GtkWindow *parent = GTK_IS_WINDOW(toplevel) ? GTK_WINDOW(toplevel) : NULL;
+
+	if (!webkit_module && !fn_webkit_preview)
+	{
+		const gchar *paths[] = {
+			g_getenv("AI_SIDEKICK_WEBKIT_SO"),
+			"/opt/lib/geany-plugins/ai_sidekick_webkit.so",
+			"ai-sidekick/src/.libs/ai_sidekick_webkit.so",
+			"src/.libs/ai_sidekick_webkit.so",
+			"../src/.libs/ai_sidekick_webkit.so",
+			"ai_sidekick_webkit.so",
+			NULL
+		};
+		for (int i = 0; paths[i] != NULL; i++)
+		{
+			if (!paths[i] || !*paths[i])
+				continue;
+			webkit_module = g_module_open(paths[i], G_MODULE_BIND_LAZY);
+			if (webkit_module)
+			{
+				g_module_symbol(webkit_module, "ai_sidekick_webkit_show_preview", (gpointer *)&fn_webkit_preview);
+				break;
+			}
+		}
+	}
+
+	if (fn_webkit_preview)
+	{
+		gchar *html = ai_sidekick_render_html_document(raw_text ? raw_text : "", "AI-Sidekick Rich Preview");
+		fn_webkit_preview(parent, html, "AI-Sidekick Rich Preview");
+		g_free(html);
+	}
+	else
+	{
+		/* Seamless fallback to default system browser */
+		ai_sidekick_chat_open_browser(raw_text, FALSE);
+	}
+}
+
+/* -------------------------------------------------------------------------- */
+/* Request Dispatching & Streaming Pipeline                                   */
+/* -------------------------------------------------------------------------- */
 
 static void dispatch_next_queued_request(void)
 {
-	if (is_ai_busy || !request_queue || g_queue_is_empty(request_queue))
+	if (!request_queue || g_queue_is_empty(request_queue) || is_ai_busy)
 		return;
 
 	QueuedRequest *next_req = (QueuedRequest *)g_queue_pop_head(request_queue);
 	if (!next_req)
 		return;
 
-	run_js("chatApp.updateQueuedToActive('%s');", next_req->user_id);
-	dispatch_ai_request(next_req->id, next_req->message, next_req->timestamp);
+	gint64 sent_ts = g_get_real_time() / 1000;
+	if (next_req->db_msg_id > 0)
+		db_message_mark_sent(next_req->db_msg_id, sent_ts);
 
+	gchar *updated_user_ts = ai_sidekick_format_message_timestamp(AI_ROLE_USER, next_req->created_ts, sent_ts);
+	gchar *ai_placeholder_ts = ai_sidekick_format_message_timestamp(AI_ROLE_ASSISTANT, sent_ts, 0);
+
+	if (next_req->conversation_id == active_conversation_id)
+	{
+		if (current_viewer && current_viewer->update_message_timestamp)
+		{
+			current_viewer->update_message_timestamp(next_req->user_id, updated_user_ts);
+		}
+		else
+		{
+			if (current_viewer && current_viewer->remove_queued_message)
+				current_viewer->remove_queued_message(next_req->user_id);
+
+			if (current_viewer && current_viewer->append_user_message)
+				current_viewer->append_user_message(next_req->user_id, next_req->message, FALSE, updated_user_ts);
+		}
+	}
+
+	dispatch_ai_request(next_req->id, next_req->conversation_id, next_req->db_msg_id, next_req->message, ai_placeholder_ts);
+
+	g_free(updated_user_ts);
+	g_free(ai_placeholder_ts);
 	g_free(next_req->user_id);
 	g_free(next_req->ai_id);
 	g_free(next_req->message);
@@ -330,58 +307,58 @@ static void on_chat_stream_chunk(const gchar *chunk, gboolean is_done, gboolean 
 
 	if (chunk && !is_error)
 	{
+		if (active_first_token_ts == 0)
+		{
+			active_first_token_ts = g_get_real_time() / 1000;
+			if (active_db_msg_id > 0)
+				db_message_update_status(active_db_msg_id, AI_MESSAGE_STATUS_RECEIVING);
+		}
+
 		if (!active_stream_accumulator)
 			active_stream_accumulator = g_string_new("");
 		g_string_append(active_stream_accumulator, chunk);
 
-		gchar *processed = format_thinking_tags(active_stream_accumulator->str);
-		gchar *html = markdown_to_html(processed);
-		g_free(processed);
-
-		gchar *json_html = json_escape_string(html);
-		g_free(html);
-
-		run_js("chatApp.updateAiContent('%s', %s);", ai_id, json_html);
-		g_free(json_html);
+		if (active_req_conv_id == active_conversation_id)
+		{
+			if (current_viewer && current_viewer->update_ai_stream)
+				current_viewer->update_ai_stream(ai_id, chunk, active_stream_accumulator->str);
+		}
 	}
 
 	if (is_done)
 	{
-		gchar *final_text = (active_stream_accumulator && active_stream_accumulator->len > 0)
-		                    ? g_strdup(active_stream_accumulator->str)
-		                    : g_strdup("(No response received)");
-		gchar *processed = format_thinking_tags(final_text);
-		gchar *full_html = markdown_to_html(processed);
-		g_free(processed);
+		gchar *raw_final_text = (active_stream_accumulator && active_stream_accumulator->len > 0)
+		                        ? g_strdup(active_stream_accumulator->str)
+		                        : g_strdup("(No response received)");
+		gchar *final_text = ai_sidekick_normalize_math_delimiters(raw_final_text);
+		g_free(raw_final_text);
 
-		gchar *json_full = json_escape_string(full_html);
-		run_js("chatApp.finalizeAiMessage('%s', %s);", ai_id, json_full);
-		g_free(json_full);
-
-		if (chat_history)
+		if (active_req_conv_id == active_conversation_id)
 		{
-			GDateTime *now = g_date_time_new_now_local();
-			gchar *timestamp = g_date_time_format(now, "%I:%M %p");
-			g_date_time_unref(now);
-
-			gchar *article_chunk = g_strdup_printf(
-				"<article data-role='ai'>"
-				"  <header>"
-				"    <strong>AI Assistant</strong>"
-				"    <small>%s</small>"
-				"  </header>"
-				"  <div class='message-content'>%s</div>"
-				"</article>",
-				timestamp,
-				full_html
-			);
-			g_string_append(chat_history, article_chunk);
-			g_free(article_chunk);
-			g_free(timestamp);
+			if (current_viewer && current_viewer->finalize_ai_message)
+				current_viewer->finalize_ai_message(ai_id, final_text, FALSE);
 		}
-		g_free(full_html);
 
-		db_message_add(active_session_id, "assistant", final_text, active_model_id);
+		gint64 now_ms = g_get_real_time() / 1000;
+		if (active_db_msg_id > 0)
+		{
+			db_message_update_status(active_db_msg_id, AI_MESSAGE_STATUS_COMPLETED);
+			db_message_add_response(active_db_msg_id, active_req_conv_id, AI_ROLE_ASSISTANT,
+			                        final_text, active_model_id, AI_MESSAGE_STATUS_COMPLETED,
+			                        active_first_token_ts, now_ms);
+		}
+		else
+		{
+			db_message_add(active_req_conv_id, "assistant", final_text, active_model_id);
+		}
+
+		if (active_req_conv_id == active_conversation_id)
+		{
+			gchar *formatted_ts = ai_sidekick_format_message_timestamp(AI_ROLE_ASSISTANT, active_first_token_ts, now_ms);
+			if (current_viewer && current_viewer->update_message_timestamp)
+				current_viewer->update_message_timestamp(ai_id, formatted_ts);
+			g_free(formatted_ts);
+		}
 		g_free(final_text);
 
 		if (active_stream_accumulator)
@@ -392,33 +369,44 @@ static void on_chat_stream_chunk(const gchar *chunk, gboolean is_done, gboolean 
 
 		g_clear_object(&active_cancellable);
 		is_ai_busy = FALSE;
+		active_db_msg_id = 0;
+		active_req_conv_id = 0;
+		active_first_token_ts = 0;
 
 		dispatch_next_queued_request();
 	}
 	else if (is_error)
 	{
+		gint64 now_ms = g_get_real_time() / 1000;
 		if (is_aborted)
 		{
-			run_js("chatApp.abortAiMessage('%s');", ai_id);
+			if (active_req_conv_id == active_conversation_id)
+			{
+				if (current_viewer && current_viewer->finalize_ai_message)
+					current_viewer->finalize_ai_message(ai_id, active_stream_accumulator ? active_stream_accumulator->str : "", TRUE);
+				gchar *formatted_ts = ai_sidekick_format_message_timestamp(AI_ROLE_ASSISTANT, active_first_token_ts, now_ms);
+				if (current_viewer && current_viewer->update_message_timestamp)
+					current_viewer->update_message_timestamp(ai_id, formatted_ts);
+				g_free(formatted_ts);
+			}
+
+			if (active_db_msg_id > 0)
+				db_message_update_status(active_db_msg_id, AI_MESSAGE_STATUS_CANCELLED);
+
 			if (active_stream_accumulator && active_stream_accumulator->len > 0)
 			{
-				gchar *aborted_text = g_strdup_printf("%s\n\n[Aborted]", active_stream_accumulator->str);
-				db_message_add(active_session_id, "assistant", aborted_text, active_model_id);
-				if (chat_history)
+				gchar *norm_accum = ai_sidekick_normalize_math_delimiters(active_stream_accumulator->str);
+				gchar *aborted_text = g_strdup_printf("%s\n\n[Aborted]", norm_accum);
+				g_free(norm_accum);
+				if (active_db_msg_id > 0)
 				{
-					gchar *aborted_html = markdown_to_html(aborted_text);
-					gchar *article_chunk = g_strdup_printf(
-						"<article data-role='ai'>"
-						"  <header>"
-						"    <div><strong>AI Assistant</strong><span class='aborted-badge'>Aborted</span></div>"
-						"  </header>"
-						"  <div class='message-content'>%s</div>"
-						"</article>",
-						aborted_html
-					);
-					g_string_append(chat_history, article_chunk);
-					g_free(article_chunk);
-					g_free(aborted_html);
+					db_message_add_response(active_db_msg_id, active_req_conv_id, AI_ROLE_ASSISTANT,
+					                        aborted_text, active_model_id, AI_MESSAGE_STATUS_CANCELLED,
+					                        active_first_token_ts, now_ms);
+				}
+				else
+				{
+					db_message_add(active_req_conv_id, "assistant", aborted_text, active_model_id);
 				}
 				g_free(aborted_text);
 			}
@@ -426,26 +414,27 @@ static void on_chat_stream_chunk(const gchar *chunk, gboolean is_done, gboolean 
 		else
 		{
 			const gchar *err_msg = chunk ? chunk : "An error occurred while generating response.";
-			gchar *err_html = g_strdup_printf("<p class='error' style='color:#e53935;'>%s</p>", err_msg);
-			gchar *json_err = json_escape_string(err_html);
-			run_js("chatApp.finalizeAiMessage('%s', %s);", ai_id, json_err);
-			g_free(json_err);
-
-			if (chat_history)
+			if (active_req_conv_id == active_conversation_id)
 			{
-				gchar *article_chunk = g_strdup_printf(
-					"<article data-role='error'>"
-					"  <header><strong>Error</strong></header>"
-					"  <div class='message-content'>%s</div>"
-					"</article>",
-					err_html
-				);
-				g_string_append(chat_history, article_chunk);
-				g_free(article_chunk);
+				if (current_viewer && current_viewer->finalize_ai_message)
+					current_viewer->finalize_ai_message(ai_id, err_msg, FALSE);
+				gchar *formatted_ts = ai_sidekick_format_message_timestamp(AI_ROLE_ERROR, active_first_token_ts, now_ms);
+				if (current_viewer && current_viewer->update_message_timestamp)
+					current_viewer->update_message_timestamp(ai_id, formatted_ts);
+				g_free(formatted_ts);
 			}
-			g_free(err_html);
 
-			db_message_add(active_session_id, "error", err_msg, active_model_id);
+			if (active_db_msg_id > 0)
+			{
+				db_message_update_status(active_db_msg_id, AI_MESSAGE_STATUS_COMPLETED);
+				db_message_add_response(active_db_msg_id, active_req_conv_id, AI_ROLE_ERROR,
+				                        err_msg, active_model_id, AI_MESSAGE_STATUS_COMPLETED,
+				                        active_first_token_ts, now_ms);
+			}
+			else
+			{
+				db_message_add(active_req_conv_id, "error", err_msg, active_model_id);
+			}
 		}
 
 		if (active_stream_accumulator)
@@ -456,20 +445,30 @@ static void on_chat_stream_chunk(const gchar *chunk, gboolean is_done, gboolean 
 
 		g_clear_object(&active_cancellable);
 		is_ai_busy = FALSE;
+		active_db_msg_id = 0;
+		active_req_conv_id = 0;
+		active_first_token_ts = 0;
 
 		dispatch_next_queued_request();
 	}
 }
 
-static void dispatch_ai_request(guint64 req_id, const gchar *message, const gchar *timestamp)
+static void dispatch_ai_request(guint64 req_id, gint64 conv_id, gint64 db_msg_id, const gchar *message, const gchar *timestamp)
 {
 	is_ai_busy = TRUE;
 	active_request_id = req_id;
+	active_req_conv_id = conv_id;
+	active_db_msg_id = db_msg_id;
+	active_first_token_ts = 0;
 
 	gchar ai_id[32];
 	g_snprintf(ai_id, sizeof(ai_id), "a_%" G_GUINT64_FORMAT, req_id);
 
-	run_js("chatApp.appendAiPlaceholder('%s', '%s');", ai_id, timestamp);
+	if (active_req_conv_id == active_conversation_id)
+	{
+		if (current_viewer && current_viewer->append_ai_placeholder)
+			current_viewer->append_ai_placeholder(ai_id, timestamp);
+	}
 
 	active_cancellable = g_cancellable_new();
 	if (active_stream_accumulator)
@@ -478,7 +477,23 @@ static void dispatch_ai_request(guint64 req_id, const gchar *message, const gcha
 		active_stream_accumulator = NULL;
 	}
 
-	ai_send_prompt_stream(message, active_cancellable, on_chat_stream_chunk, GSIZE_TO_POINTER(req_id));
+	/* Load prior conversation history from DB (excluding current db_msg_id) */
+	GList *all_msgs = (conv_id > 0) ? db_message_list_by_conversation(conv_id) : NULL;
+	GList *history = NULL;
+	for (GList *iter = all_msgs; iter != NULL; iter = iter->next)
+	{
+		AIMessageInfo *m = (AIMessageInfo *)iter->data;
+		if (m && m->id < db_msg_id && (m->status == AI_MESSAGE_STATUS_COMPLETED || m->status == AI_MESSAGE_STATUS_SENT))
+		{
+			history = g_list_append(history, m);
+		}
+	}
+
+	ai_send_prompt_stream_with_history(message, history, active_cancellable, on_chat_stream_chunk, GSIZE_TO_POINTER(req_id));
+
+	g_list_free(history);
+	if (all_msgs)
+		db_free_message_list(all_msgs);
 }
 
 void chat_panel_send_message(const gchar *message)
@@ -486,79 +501,59 @@ void chat_panel_send_message(const gchar *message)
 	if (!message || !*message)
 		return;
 
-	guint64 req_id = next_seq_id++;
-	gchar user_id[32], ai_id[32];
-	g_snprintf(user_id, sizeof(user_id), "u_%" G_GUINT64_FORMAT, req_id);
-	g_snprintf(ai_id, sizeof(ai_id), "a_%" G_GUINT64_FORMAT, req_id);
-
-	GDateTime *now = g_date_time_new_now_local();
-	gchar *timestamp = g_date_time_format(now, "%I:%M %p");
-	g_date_time_unref(now);
-
-	gchar *user_html = markdown_to_html(message);
-	gchar *json_user_html = json_escape_string(user_html);
-
-	if (chat_history)
-	{
-		gchar *article_chunk = g_strdup_printf(
-			"<article data-role='user'>"
-			"  <header>"
-			"    <strong>You</strong>"
-			"    <small>%s</small>"
-			"  </header>"
-			"  <div class='message-content'>%s</div>"
-			"</article>",
-			timestamp,
-			user_html
-		);
-		g_string_append(chat_history, article_chunk);
-		g_free(article_chunk);
-	}
-	g_free(user_html);
-
-	db_message_add(active_session_id, "user", message, active_model_id);
+	gchar *norm_message = ai_sidekick_normalize_math_delimiters(message);
+	gint64 now_ms = g_get_real_time() / 1000;
+	gchar *timestamp = ai_sidekick_format_message_timestamp(AI_ROLE_USER, now_ms, 0);
 
 	if (!is_ai_busy && (!request_queue || g_queue_is_empty(request_queue)))
 	{
-		run_js("chatApp.appendUserMessage('%s', %s, false, '%s');", user_id, json_user_html, timestamp);
-		g_free(json_user_html);
+		gint64 db_id = db_message_add_user_request(active_conversation_id, norm_message, active_model_id, AI_MESSAGE_STATUS_SENT);
+		guint64 req_id = (guint64)db_id;
+		gchar user_id[32], ai_id[32];
+		g_snprintf(user_id, sizeof(user_id), "u_%" G_GUINT64_FORMAT, req_id);
+		g_snprintf(ai_id, sizeof(ai_id), "a_%" G_GUINT64_FORMAT, req_id);
 
-		dispatch_ai_request(req_id, message, timestamp);
+		if (current_viewer && current_viewer->append_user_message)
+			current_viewer->append_user_message(user_id, norm_message, FALSE, timestamp);
+
+		dispatch_ai_request(req_id, active_conversation_id, db_id, norm_message, timestamp);
 	}
 	else
 	{
+		gint64 db_id = db_message_add_user_request(active_conversation_id, norm_message, active_model_id, AI_MESSAGE_STATUS_QUEUED);
+		guint64 req_id = (guint64)db_id;
+		gchar user_id[32], ai_id[32];
+		g_snprintf(user_id, sizeof(user_id), "u_%" G_GUINT64_FORMAT, req_id);
+		g_snprintf(ai_id, sizeof(ai_id), "a_%" G_GUINT64_FORMAT, req_id);
+
 		if (!request_queue)
 			request_queue = g_queue_new();
 
 		QueuedRequest *req = g_new0(QueuedRequest, 1);
 		req->id = req_id;
+		req->conversation_id = active_conversation_id;
+		req->db_msg_id = db_id;
 		req->user_id = g_strdup(user_id);
 		req->ai_id = g_strdup(ai_id);
-		req->message = g_strdup(message);
+		req->message = g_strdup(norm_message);
 		req->timestamp = g_strdup(timestamp);
+		req->created_ts = now_ms;
 		g_queue_push_tail(request_queue, req);
 
-		run_js("chatApp.appendUserMessage('%s', %s, true, '%s');", user_id, json_user_html, timestamp);
-		g_free(json_user_html);
+		if (current_viewer && current_viewer->append_user_message)
+			current_viewer->append_user_message(user_id, norm_message, TRUE, timestamp);
 	}
 
+	g_free(norm_message);
 	g_free(timestamp);
 }
 
 void chat_panel_append_message(const gchar *text, const gchar *tag_name)
 {
-	if (!chat_history || !chat_textview)
-	{
-		DBG_STR_LOG("chat_history or chat_textview is NULL, cannot append text");
-		return;
-	}
-
-	GDateTime *now = g_date_time_new_now_local();
-	gchar *timestamp = g_date_time_format(now, "%I:%M %p");
-	g_date_time_unref(now);
-
-	gchar *markdown_html = markdown_to_html(text);
-	gchar *json_html = json_escape_string(markdown_html);
+	gint64 now_ms = g_get_real_time() / 1000;
+	gint role = (g_strcmp0(tag_name, "ai-message") == 0) ? AI_ROLE_ASSISTANT :
+	            ((g_strcmp0(tag_name, "error-message") == 0) ? AI_ROLE_ERROR : AI_ROLE_USER);
+	gchar *timestamp = ai_sidekick_format_message_timestamp(role, now_ms, 0);
 
 	guint64 req_id = next_seq_id++;
 	gchar id_str[32];
@@ -567,120 +562,47 @@ void chat_panel_append_message(const gchar *text, const gchar *tag_name)
 	if (g_strcmp0(tag_name, "ai-message") == 0)
 	{
 		db_message_add(active_session_id, "assistant", text, active_model_id);
-		run_js("chatApp.appendAiPlaceholder('%s', '%s'); chatApp.finalizeAiMessage('%s', %s);",
-		       id_str, timestamp, id_str, json_html);
+		if (current_viewer)
+		{
+			if (current_viewer->append_ai_placeholder)
+				current_viewer->append_ai_placeholder(id_str, timestamp);
+			if (current_viewer->finalize_ai_message)
+				current_viewer->finalize_ai_message(id_str, text, FALSE);
+		}
 	}
 	else if (g_strcmp0(tag_name, "error-message") == 0)
 	{
 		db_message_add(active_session_id, "error", text, active_model_id);
-		gchar *err_html = g_strdup_printf("<p class='error' style='color:#e53935;'>%s</p>", text ? text : "");
-		gchar *json_err = json_escape_string(err_html);
-		run_js("chatApp.appendAiPlaceholder('%s', '%s'); chatApp.finalizeAiMessage('%s', %s);",
-		       id_str, timestamp, id_str, json_err);
-		g_free(json_err);
-		g_free(err_html);
+		if (current_viewer)
+		{
+			if (current_viewer->append_ai_placeholder)
+				current_viewer->append_ai_placeholder(id_str, timestamp);
+			if (current_viewer->finalize_ai_message)
+				current_viewer->finalize_ai_message(id_str, text, FALSE);
+		}
 	}
 	else
 	{
 		db_message_add(active_session_id, "user", text, active_model_id);
-		run_js("chatApp.appendUserMessage('%s', %s, false, '%s');", id_str, json_html, timestamp);
+		if (current_viewer && current_viewer->append_user_message)
+			current_viewer->append_user_message(id_str, text, FALSE, timestamp);
 	}
 
-	const gchar *role = (g_strcmp0(tag_name, "ai-message") == 0) ? "ai" :
-	                    (g_strcmp0(tag_name, "error-message") == 0) ? "error" : "user";
-	const gchar *name = (g_strcmp0(tag_name, "ai-message") == 0) ? "AI Assistant" :
-	                    (g_strcmp0(tag_name, "error-message") == 0) ? "Error" : "You";
-
-	gchar *html_chunk = g_strdup_printf(
-		"<article data-role='%s'>"
-		"  <header>"
-		"    <strong>%s</strong>"
-		"    <small>%s</small>"
-		"  </header>"
-		"  <div class='message-content'>%s</div>"
-		"</article>",
-		role,
-		name,
-		timestamp,
-		markdown_html
-	);
-	g_string_append(chat_history, html_chunk);
-	g_free(html_chunk);
-	g_free(json_html);
-	g_free(markdown_html);
 	g_free(timestamp);
 }
 
-static void on_script_message_received(WebKitUserContentManager *manager,
-                                       WebKitJavascriptResult *result,
-                                       gpointer user_data)
-{
-	(void)manager;
-	(void)user_data;
-
-	JSCValue *val = webkit_javascript_result_get_js_value(result);
-	if (!val)
-		return;
-
-	gchar *json_str = jsc_value_to_string(val);
-	if (!json_str)
-		return;
-
-	DBG_FMT_LOG("Script message received: %s", json_str);
-
-	JsonParser *parser = json_parser_new();
-	if (json_parser_load_from_data(parser, json_str, -1, NULL))
-	{
-		JsonNode *root = json_parser_get_root(parser);
-		if (root && JSON_NODE_HOLDS_OBJECT(root))
-		{
-			JsonObject *obj = json_node_get_object(root);
-			const gchar *action = json_object_has_member(obj, "action") ? json_object_get_string_member(obj, "action") : NULL;
-			const gchar *id_str = json_object_has_member(obj, "id") ? json_object_get_string_member(obj, "id") : NULL;
-
-			if (g_strcmp0(action, "stop") == 0)
-			{
-				if (is_ai_busy && active_cancellable)
-				{
-					g_cancellable_cancel(active_cancellable);
-				}
-			}
-			else if (g_strcmp0(action, "cancel") == 0 && id_str && request_queue)
-			{
-				GList *iter = request_queue->head;
-				while (iter)
-				{
-					QueuedRequest *req = (QueuedRequest *)iter->data;
-					if (g_strcmp0(req->user_id, id_str) == 0)
-					{
-						g_queue_delete_link(request_queue, iter);
-						run_js("chatApp.cancelQueuedMessage('%s');", id_str);
-						g_free(req->user_id);
-						g_free(req->ai_id);
-						g_free(req->message);
-						g_free(req->timestamp);
-						g_free(req);
-						break;
-					}
-					iter = iter->next;
-				}
-			}
-		}
-	}
-	g_object_unref(parser);
-	g_free(json_str);
-}
+/* -------------------------------------------------------------------------- */
+/* Input Field Handlers & Panel Layout                                        */
+/* -------------------------------------------------------------------------- */
 
 static void update_chat_input_height(GtkTextBuffer *buffer, gpointer user_data)
 {
-	(void)buffer;
 	(void)user_data;
 	if (!chat_input_textview || !chat_input_scroll)
 		return;
 
-	GtkTextBuffer *buf = gtk_text_view_get_buffer(GTK_TEXT_VIEW(chat_input_textview));
 	GtkTextIter end_iter;
-	gtk_text_buffer_get_end_iter(buf, &end_iter);
+	gtk_text_buffer_get_end_iter(buffer, &end_iter);
 
 	gint y = 0, height = 0;
 	gtk_text_view_get_line_yrange(GTK_TEXT_VIEW(chat_input_textview), &end_iter, &y, &height);
@@ -744,22 +666,251 @@ static void on_send_button_clicked(GtkButton *button, gpointer user_data)
 	g_free(message);
 }
 
+static void on_open_session_in_browser_clicked(GtkButton *btn, gpointer user_data)
+{
+	(void)btn;
+	(void)user_data;
+	ai_sidekick_chat_open_browser(NULL, TRUE);
+}
+
+static void on_clear_chat_clicked(GtkButton *btn, gpointer user_data)
+{
+	(void)btn;
+	(void)user_data;
+	if (current_viewer && current_viewer->clear)
+		current_viewer->clear();
+}
+
+static void chat_panel_load_active_conversation(void)
+{
+	if (!current_viewer || active_conversation_id <= 0)
+		return;
+
+	if (current_viewer->clear)
+		current_viewer->clear();
+
+	GList *messages = db_message_list_by_conversation(active_conversation_id);
+	for (GList *iter = messages; iter != NULL; iter = iter->next)
+	{
+		AIMessageInfo *msg = (AIMessageInfo *)iter->data;
+		gchar id_str[32];
+		g_snprintf(id_str, sizeof(id_str), "msg_%" G_GINT64_FORMAT, msg->id);
+
+		gchar *ts_str = ai_sidekick_format_message_timestamp(msg->role, msg->first_timestamp, msg->second_timestamp);
+
+		if (msg->role == AI_ROLE_USER)
+		{
+			gboolean is_q = (msg->status == AI_MESSAGE_STATUS_QUEUED);
+			if (current_viewer->append_user_message)
+				current_viewer->append_user_message(id_str, msg->content ? msg->content : "", is_q, ts_str);
+		}
+		else if (msg->role == AI_ROLE_ASSISTANT)
+		{
+			gboolean aborted = (msg->status == AI_MESSAGE_STATUS_CANCELLED);
+			if (current_viewer->append_ai_placeholder)
+				current_viewer->append_ai_placeholder(id_str, ts_str);
+			if (current_viewer->finalize_ai_message)
+				current_viewer->finalize_ai_message(id_str, msg->content ? msg->content : "", aborted);
+		}
+		else if (msg->role == AI_ROLE_ERROR)
+		{
+			if (current_viewer->append_ai_placeholder)
+				current_viewer->append_ai_placeholder(id_str, ts_str);
+			if (current_viewer->finalize_ai_message)
+				current_viewer->finalize_ai_message(id_str, msg->content ? msg->content : "", FALSE);
+		}
+
+		g_free(ts_str);
+
+		if ((guint64)msg->id >= next_seq_id)
+			next_seq_id = (guint64)msg->id + 1;
+	}
+	db_free_message_list(messages);
+
+	/* Ensure next_seq_id is odd for next user request */
+	if ((next_seq_id % 2) == 0)
+		next_seq_id++;
+}
+
+static void on_new_chat_clicked(GtkButton *btn, gpointer user_data)
+{
+	(void)btn;
+	(void)user_data;
+
+	if (request_queue && !g_queue_is_empty(request_queue))
+	{
+		guint q_len = g_queue_get_length(request_queue);
+		GtkWidget *toplevel = ai_chat_panel ? gtk_widget_get_toplevel(ai_chat_panel) : NULL;
+		GtkWindow *parent = GTK_IS_WINDOW(toplevel) ? GTK_WINDOW(toplevel) : NULL;
+
+		GtkWidget *dialog = gtk_message_dialog_new(parent,
+		                                           GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+		                                           GTK_MESSAGE_QUESTION,
+		                                           GTK_BUTTONS_NONE,
+		                                           _("There are %u queued request(s) in this chat."), q_len);
+		gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog),
+		                                         _("Would you like to finish them in the background, or cancel them?"));
+
+		gtk_dialog_add_button(GTK_DIALOG(dialog), _("Finish in Background"), 1);
+		gtk_dialog_add_button(GTK_DIALOG(dialog), _("Cancel Queued"), 2);
+		gtk_dialog_add_button(GTK_DIALOG(dialog), _("Cancel"), GTK_RESPONSE_CANCEL);
+		gtk_dialog_set_default_response(GTK_DIALOG(dialog), 1);
+
+		gint resp = gtk_dialog_run(GTK_DIALOG(dialog));
+		gtk_widget_destroy(dialog);
+
+		if (resp == GTK_RESPONSE_CANCEL || resp == GTK_RESPONSE_DELETE_EVENT)
+		{
+			/* Do not create new chat */
+			return;
+		}
+		else if (resp == 2)
+		{
+			/* Cancel queued requests */
+			while (!g_queue_is_empty(request_queue))
+			{
+				QueuedRequest *req = (QueuedRequest *)g_queue_pop_head(request_queue);
+				if (req)
+				{
+					if (req->db_msg_id > 0)
+						db_message_update_status(req->db_msg_id, AI_MESSAGE_STATUS_CANCELLED);
+					g_free(req->user_id);
+					g_free(req->ai_id);
+					g_free(req->message);
+					g_free(req->timestamp);
+					g_free(req);
+				}
+			}
+		}
+		/* resp == 1 ("Finish in Background"): keep requests in request_queue */
+	}
+
+	/* Create brand new conversation in DB */
+	active_conversation_id = db_conversation_create("New Conversation");
+	active_session_id = active_conversation_id;
+
+	/* Clear current viewer UI */
+	if (current_viewer && current_viewer->clear)
+		current_viewer->clear();
+
+	/* Reset next_seq_id to 1 */
+	next_seq_id = 1;
+}
+
+static void on_hide_thoughts_toggled(GtkToggleButton *btn, gpointer user_data)
+{
+	(void)user_data;
+	gboolean hide = gtk_toggle_button_get_active(btn);
+	if (current_viewer && current_viewer->set_hide_thoughts)
+		current_viewer->set_hide_thoughts(hide);
+}
+
+static void on_export_as_markdown(GtkMenuItem *item, gpointer user_data)
+{
+	(void)item;
+	(void)user_data;
+	GtkWidget *toplevel = ai_chat_panel ? gtk_widget_get_toplevel(ai_chat_panel) : NULL;
+	GtkWindow *parent = GTK_IS_WINDOW(toplevel) ? GTK_WINDOW(toplevel) : NULL;
+	gint64 conv_id = active_conversation_id > 0 ? active_conversation_id : db_get_active_conversation_id();
+	if (conv_id <= 0)
+	{
+		GtkWidget *dlg = gtk_message_dialog_new(parent, GTK_DIALOG_MODAL, GTK_MESSAGE_INFO, GTK_BUTTONS_OK,
+		                                        _("No active conversation to export."));
+		gtk_dialog_run(GTK_DIALOG(dlg));
+		gtk_widget_destroy(dlg);
+		return;
+	}
+	ai_sidekick_export_conversation_to_file(parent, conv_id, "md");
+}
+
+static void on_export_as_html(GtkMenuItem *item, gpointer user_data)
+{
+	(void)item;
+	(void)user_data;
+	GtkWidget *toplevel = ai_chat_panel ? gtk_widget_get_toplevel(ai_chat_panel) : NULL;
+	GtkWindow *parent = GTK_IS_WINDOW(toplevel) ? GTK_WINDOW(toplevel) : NULL;
+	gint64 conv_id = active_conversation_id > 0 ? active_conversation_id : db_get_active_conversation_id();
+	if (conv_id <= 0)
+	{
+		GtkWidget *dlg = gtk_message_dialog_new(parent, GTK_DIALOG_MODAL, GTK_MESSAGE_INFO, GTK_BUTTONS_OK,
+		                                        _("No active conversation to export."));
+		gtk_dialog_run(GTK_DIALOG(dlg));
+		gtk_widget_destroy(dlg);
+		return;
+	}
+	ai_sidekick_export_conversation_to_file(parent, conv_id, "html");
+}
+
+static void on_export_clicked(GtkButton *btn, gpointer user_data)
+{
+	(void)user_data;
+	GtkWidget *menu = gtk_menu_new();
+
+	GtkWidget *item_md = gtk_menu_item_new_with_label(_("Export as Markdown (.md)..."));
+	g_signal_connect(item_md, "activate", G_CALLBACK(on_export_as_markdown), NULL);
+	gtk_menu_shell_append(GTK_MENU_SHELL(menu), item_md);
+
+	GtkWidget *item_html = gtk_menu_item_new_with_label(_("Export as HTML (.html)..."));
+	g_signal_connect(item_html, "activate", G_CALLBACK(on_export_as_html), NULL);
+	gtk_menu_shell_append(GTK_MENU_SHELL(menu), item_html);
+
+	gtk_widget_show_all(menu);
+	gtk_menu_popup_at_widget(GTK_MENU(menu), GTK_WIDGET(btn), GDK_GRAVITY_SOUTH_WEST, GDK_GRAVITY_NORTH_WEST, NULL);
+}
+
 GtkWidget *chat_panel_create(void)
 {
 	GtkWidget *chat_vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-	GtkWidget *chat_scroll = gtk_scrolled_window_new(NULL, NULL);
-	chat_textview = webkit_web_view_new();
+	gtk_style_context_add_class(gtk_widget_get_style_context(chat_vbox), "ai-sidekick-panel");
 
-	WebKitSettings *settings = webkit_web_view_get_settings(WEBKIT_WEB_VIEW(chat_textview));
-	webkit_settings_set_enable_javascript(settings, TRUE);
-	webkit_settings_set_enable_javascript_markup(settings, TRUE);
+	/* Top toolbar */
+	GtkWidget *top_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+	gtk_container_set_border_width(GTK_CONTAINER(top_bar), 4);
 
-	WebKitUserContentManager *manager = webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(chat_textview));
-	g_signal_connect(manager, "script-message-received::aiSidekick", G_CALLBACK(on_script_message_received), NULL);
-	webkit_user_content_manager_register_script_message_handler(manager, "aiSidekick");
+	GtkWidget *title_lbl = gtk_label_new(NULL);
+	gtk_label_set_markup(GTK_LABEL(title_lbl), "<span size=\"small\" weight=\"bold\" color=\"#89b4fa\">AI Chat</span>");
+	gtk_box_pack_start(GTK_BOX(top_bar), title_lbl, FALSE, FALSE, 4);
 
-	gtk_container_add(GTK_CONTAINER(chat_scroll), chat_textview);
+	GtkWidget *new_chat_btn = gtk_button_new_with_label(_("+ New Chat"));
+	gtk_widget_set_tooltip_text(new_chat_btn, _("Start a new chat conversation"));
+	g_signal_connect(new_chat_btn, "clicked", G_CALLBACK(on_new_chat_clicked), NULL);
+	gtk_box_pack_start(GTK_BOX(top_bar), new_chat_btn, FALSE, FALSE, 2);
 
+	GtkWidget *hide_thoughts_chk = gtk_check_button_new_with_label(_("Hide Thoughts"));
+	gtk_widget_set_tooltip_text(hide_thoughts_chk, _("Hide thought process blocks in AI responses"));
+	g_signal_connect(hide_thoughts_chk, "toggled", G_CALLBACK(on_hide_thoughts_toggled), NULL);
+	gtk_box_pack_start(GTK_BOX(top_bar), hide_thoughts_chk, FALSE, FALSE, 4);
+
+	GtkWidget *browser_btn = gtk_button_new_with_label("↗ Browser View");
+	gtk_widget_set_tooltip_text(browser_btn, _("Open full chat session in default browser (supports MathJax)"));
+	g_signal_connect(browser_btn, "clicked", G_CALLBACK(on_open_session_in_browser_clicked), NULL);
+	gtk_box_pack_end(GTK_BOX(top_bar), browser_btn, FALSE, FALSE, 0);
+
+	GtkWidget *export_btn = gtk_button_new_with_label(_("Export ▾"));
+	gtk_widget_set_tooltip_text(export_btn, _("Export entire conversation to Markdown or HTML"));
+	g_signal_connect(export_btn, "clicked", G_CALLBACK(on_export_clicked), NULL);
+	gtk_box_pack_end(GTK_BOX(top_bar), export_btn, FALSE, FALSE, 0);
+
+	GtkWidget *clear_btn = gtk_button_new_with_label(_("Clear"));
+	gtk_widget_set_tooltip_text(clear_btn, _("Clear current chat display"));
+	g_signal_connect(clear_btn, "clicked", G_CALLBACK(on_clear_chat_clicked), NULL);
+	gtk_box_pack_end(GTK_BOX(top_bar), clear_btn, FALSE, FALSE, 0);
+
+	gtk_box_pack_start(GTK_BOX(chat_vbox), top_bar, FALSE, FALSE, 0);
+
+	/* Native message viewer widget */
+	if (!current_viewer)
+		current_viewer = ai_sidekick_viewer_gtk_get();
+
+	chat_textview = current_viewer->create_widget();
+	gtk_box_pack_start(GTK_BOX(chat_vbox), chat_textview, TRUE, TRUE, 0);
+
+	if (reload_last_conversation)
+	{
+		chat_panel_load_active_conversation();
+	}
+
+	/* Input area */
 	GtkWidget *input_hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
 	gtk_container_set_border_width(GTK_CONTAINER(input_hbox), 4);
 
@@ -787,21 +938,14 @@ GtkWidget *chat_panel_create(void)
 	gtk_button_set_image(GTK_BUTTON(send_button), send_icon);
 	gtk_widget_set_tooltip_text(send_button, _("Send"));
 	gtk_widget_set_valign(send_button, GTK_ALIGN_END);
+	g_signal_connect(send_button, "clicked", G_CALLBACK(on_send_button_clicked), NULL);
 
 	gtk_box_pack_start(GTK_BOX(input_hbox), chat_input_scroll, TRUE, TRUE, 0);
 	gtk_box_pack_start(GTK_BOX(input_hbox), send_button, FALSE, FALSE, 0);
-	gtk_box_pack_start(GTK_BOX(chat_vbox), chat_scroll, TRUE, TRUE, 0);
 	gtk_box_pack_start(GTK_BOX(chat_vbox), input_hbox, FALSE, FALSE, 0);
+
 	gtk_widget_show_all(chat_vbox);
 	ai_chat_panel = chat_vbox;
-
-	g_signal_connect(send_button, "clicked", G_CALLBACK(on_send_button_clicked), NULL);
-
-	chat_history = build_html_header();
-	GString *initial_html = g_string_new(chat_history->str);
-	g_string_append(initial_html, "</body></html>");
-	webkit_web_view_load_html(WEBKIT_WEB_VIEW(chat_textview), initial_html->str, NULL);
-	g_string_free(initial_html, TRUE);
 
 	return ai_chat_panel;
 }
@@ -841,6 +985,10 @@ void chat_panel_cleanup(void)
 
 	is_ai_busy = FALSE;
 
+	if (current_viewer && current_viewer->destroy)
+		current_viewer->destroy();
+	current_viewer = NULL;
+
 	if (ai_chat_panel)
 	{
 		gtk_widget_destroy(ai_chat_panel);
@@ -856,5 +1004,3 @@ void chat_panel_cleanup(void)
 		chat_history = NULL;
 	}
 }
-
-

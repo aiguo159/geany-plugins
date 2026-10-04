@@ -21,7 +21,9 @@ int main(int argc, char **argv)
 {
 	gtk_init(&argc, &argv);
 
-	const gchar *plugin_path = "/opt/lib/geany/ai_sidekick.so";
+	const gchar *plugin_path = g_getenv("AI_SIDEKICK_SO");
+	if (!plugin_path || !*plugin_path)
+		plugin_path = "/opt/lib/geany/ai_sidekick.so";
 	GModule *mod = g_module_open(plugin_path, G_MODULE_BIND_LOCAL);
 	if (!mod)
 	{
