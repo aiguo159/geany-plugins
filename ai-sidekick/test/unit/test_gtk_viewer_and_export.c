@@ -21,6 +21,7 @@ typedef gchar *(*AiNormalizeMathDelimitersFunc)(const gchar *);
 typedef gchar *(*AiNormalizeThoughtMathFunc)(const gchar *);
 typedef gchar *(*AiRenderMarkdownConvFunc)(GList *, const gchar *);
 typedef AiSidekickViewer *(*AiViewerGtkGetFunc)(void);
+typedef void (*AiFreeUserMessagesFunc)(GList *);
 
 static AiHasMathFunc fn_has_math = NULL;
 static AiMarkdownToPangoFunc fn_markdown_to_pango = NULL;
@@ -30,14 +31,16 @@ static AiNormalizeMathDelimitersFunc fn_normalize_math = NULL;
 static AiNormalizeThoughtMathFunc fn_normalize_thought_math = NULL;
 static AiRenderMarkdownConvFunc fn_render_markdown_conv = NULL;
 static AiViewerGtkGetFunc fn_viewer_gtk_get = NULL;
+static AiFreeUserMessagesFunc fn_free_user_messages = NULL;
 
 static void init_symbols(void)
 {
 	const char *paths[] = {
 		g_getenv("AI_SIDEKICK_SO"),
-		"/opt/lib/geany/ai_sidekick.so",
 		"../src/.libs/ai_sidekick.so",
 		"src/.libs/ai_sidekick.so",
+		"/home/afei/osx/geany-ex/bld-geany-plugins/ai-sidekick/src/.libs/ai_sidekick.so",
+		"/opt/lib/geany/ai_sidekick.so",
 		NULL
 	};
 	GModule *mod = NULL;
@@ -63,6 +66,7 @@ static void init_symbols(void)
 	g_assert_true(g_module_symbol(mod, "ai_sidekick_normalize_thought_math", (gpointer *)&fn_normalize_thought_math));
 	g_assert_true(g_module_symbol(mod, "ai_sidekick_render_markdown_conversation", (gpointer *)&fn_render_markdown_conv));
 	g_assert_true(g_module_symbol(mod, "ai_sidekick_viewer_gtk_get", (gpointer *)&fn_viewer_gtk_get));
+	g_assert_true(g_module_symbol(mod, "ai_sidekick_free_user_messages", (gpointer *)&fn_free_user_messages));
 }
 
 static void test_math_detection(void)
@@ -523,6 +527,215 @@ static void test_gtk_viewer_focus_and_uncollapse_thoughts(void)
 	viewer->destroy();
 }
 
+static void test_gtk_viewer_message_collapse_expand(void)
+{
+	AiSidekickViewer *viewer = fn_viewer_gtk_get();
+	g_assert_nonnull(viewer);
+
+	GtkWidget *widget = viewer->create_widget();
+	g_assert_nonnull(widget);
+
+	/* 1. Append multi-line User message */
+	viewer->append_user_message("u_1", "First line of user message\nSecond line of user message\nThird line", FALSE, "10:00:00pm");
+
+	/* 2. Append AI message with thoughts and multiple lines */
+	viewer->append_ai_placeholder("a_1", "10:00:01pm");
+	viewer->finalize_ai_message("a_1", "<think>Some inner thoughts\nline 2 of thoughts</think>First line of AI response\nSecond line of AI response\nThird line", FALSE);
+
+	/* Get list box and rows */
+	GtkWidget *child = gtk_bin_get_child(GTK_BIN(widget));
+	GtkWidget *list_box = GTK_IS_VIEWPORT(child) ? gtk_bin_get_child(GTK_BIN(child)) : child;
+	GList *rows = gtk_container_get_children(GTK_CONTAINER(list_box));
+	g_assert_cmpint(g_list_length(rows), ==, 2);
+
+	GtkWidget *u_row = GTK_WIDGET(rows->data);
+	GtkWidget *a_row = GTK_WIDGET(rows->next->data);
+
+	/* Check User message initial expanded state */
+	GtkWidget *u_collapse_btn = (GtkWidget *)g_object_get_data(G_OBJECT(u_row), "collapse-btn");
+	GtkWidget *u_body = (GtkWidget *)g_object_get_data(G_OBJECT(u_row), "body-widget");
+	GtkWidget *u_collapsed_lbl = (GtkWidget *)g_object_get_data(G_OBJECT(u_row), "collapsed-label");
+	g_assert_nonnull(u_collapse_btn);
+	g_assert_nonnull(u_body);
+	g_assert_nonnull(u_collapsed_lbl);
+
+	g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(u_collapse_btn)), ==, "Collapse");
+	g_assert_true(gtk_widget_get_visible(u_body));
+	g_assert_false(gtk_widget_get_visible(u_collapsed_lbl));
+	g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(u_collapsed_lbl)), ==, "First line of user message");
+
+	/* Click Collapse on User message */
+	gtk_button_clicked(GTK_BUTTON(u_collapse_btn));
+	g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(u_collapse_btn)), ==, "Expand");
+	g_assert_false(gtk_widget_get_visible(u_body));
+	g_assert_true(gtk_widget_get_visible(u_collapsed_lbl));
+
+	/* Click Expand on User message */
+	gtk_button_clicked(GTK_BUTTON(u_collapse_btn));
+	g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(u_collapse_btn)), ==, "Collapse");
+	g_assert_true(gtk_widget_get_visible(u_body));
+	g_assert_false(gtk_widget_get_visible(u_collapsed_lbl));
+
+	/* Check AI message initial expanded state */
+	GtkWidget *a_collapse_btn = (GtkWidget *)g_object_get_data(G_OBJECT(a_row), "collapse-btn");
+	GtkWidget *a_content_box = (GtkWidget *)g_object_get_data(G_OBJECT(a_row), "body-widget");
+	GtkWidget *a_collapsed_lbl = (GtkWidget *)g_object_get_data(G_OBJECT(a_row), "collapsed-label");
+	g_assert_nonnull(a_collapse_btn);
+	g_assert_nonnull(a_content_box);
+	g_assert_nonnull(a_collapsed_lbl);
+
+	g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(a_collapse_btn)), ==, "Collapse");
+	g_assert_true(gtk_widget_get_visible(a_content_box));
+	g_assert_false(gtk_widget_get_visible(a_collapsed_lbl));
+	g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(a_collapsed_lbl)), ==, "First line of AI response");
+
+	/* Click Collapse on AI message */
+	gtk_button_clicked(GTK_BUTTON(a_collapse_btn));
+	g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(a_collapse_btn)), ==, "Expand");
+	g_assert_false(gtk_widget_get_visible(a_content_box));
+	g_assert_true(gtk_widget_get_visible(a_collapsed_lbl));
+
+	/* Click Expand on AI message */
+	gtk_button_clicked(GTK_BUTTON(a_collapse_btn));
+	g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(a_collapse_btn)), ==, "Collapse");
+	g_assert_true(gtk_widget_get_visible(a_content_box));
+	g_assert_false(gtk_widget_get_visible(a_collapsed_lbl));
+
+	g_list_free(rows);
+	viewer->clear();
+	viewer->destroy();
+}
+
+static void test_gtk_viewer_bulk_collapse_expand(void)
+{
+	AiSidekickViewer *viewer = fn_viewer_gtk_get();
+	g_assert_nonnull(viewer);
+	g_assert_nonnull(viewer->collapse_all_user);
+	g_assert_nonnull(viewer->collapse_all_ai);
+	g_assert_nonnull(viewer->collapse_all_thoughts);
+
+	GtkWidget *widget = viewer->create_widget();
+	g_assert_nonnull(widget);
+
+	/* Append 2 User messages and 2 AI messages */
+	viewer->append_user_message("u_1", "User 1 line 1\nline 2", FALSE, "10:00:00pm");
+	viewer->append_ai_placeholder("a_1", "10:00:01pm");
+	viewer->finalize_ai_message("a_1", "<think>Thought 1</think>AI 1 line 1\nline 2", FALSE);
+
+	viewer->append_user_message("u_2", "User 2 line 1\nline 2", FALSE, "10:00:02pm");
+	viewer->append_ai_placeholder("a_2", "10:00:03pm");
+	viewer->finalize_ai_message("a_2", "<think>Thought 2</think>AI 2 line 1\nline 2", FALSE);
+
+	GtkWidget *child = gtk_bin_get_child(GTK_BIN(widget));
+	GtkWidget *list_box = GTK_IS_VIEWPORT(child) ? gtk_bin_get_child(GTK_BIN(child)) : child;
+	GList *rows = gtk_container_get_children(GTK_CONTAINER(list_box));
+	g_assert_cmpint(g_list_length(rows), ==, 4);
+
+	GtkWidget *u1 = GTK_WIDGET(g_list_nth_data(rows, 0));
+	GtkWidget *a1 = GTK_WIDGET(g_list_nth_data(rows, 1));
+	GtkWidget *u2 = GTK_WIDGET(g_list_nth_data(rows, 2));
+	GtkWidget *a2 = GTK_WIDGET(g_list_nth_data(rows, 3));
+
+	/* Bulk collapse all User messages */
+	viewer->collapse_all_user(TRUE);
+	g_assert_cmpint(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(u1), "is-collapsed")), ==, 1);
+	g_assert_cmpint(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(u2), "is-collapsed")), ==, 1);
+	g_assert_cmpint(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(a1), "is-collapsed")), ==, 0);
+	g_assert_cmpint(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(a2), "is-collapsed")), ==, 0);
+
+	/* Bulk expand all User messages */
+	viewer->collapse_all_user(FALSE);
+	g_assert_cmpint(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(u1), "is-collapsed")), ==, 0);
+	g_assert_cmpint(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(u2), "is-collapsed")), ==, 0);
+
+	/* Bulk collapse all AI messages */
+	viewer->collapse_all_ai(TRUE);
+	g_assert_cmpint(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(a1), "is-collapsed")), ==, 1);
+	g_assert_cmpint(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(a2), "is-collapsed")), ==, 1);
+	g_assert_cmpint(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(u1), "is-collapsed")), ==, 0);
+	g_assert_cmpint(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(u2), "is-collapsed")), ==, 0);
+
+	/* Bulk expand all AI messages */
+	viewer->collapse_all_ai(FALSE);
+	g_assert_cmpint(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(a1), "is-collapsed")), ==, 0);
+	g_assert_cmpint(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(a2), "is-collapsed")), ==, 0);
+
+	/* Bulk collapse & expand thought blocks */
+	viewer->collapse_all_thoughts(FALSE); /* Expand thoughts */
+	GtkWidget *c1 = (GtkWidget *)g_object_get_data(G_OBJECT(a1), "content-box");
+	GList *c1_children = gtk_container_get_children(GTK_CONTAINER(c1));
+	GtkWidget *exp1 = NULL;
+	for (GList *l = c1_children; l != NULL; l = l->next)
+	{
+		if (GTK_IS_EXPANDER(l->data))
+		{
+			exp1 = GTK_WIDGET(l->data);
+			break;
+		}
+	}
+	g_list_free(c1_children);
+	g_assert_nonnull(exp1);
+	g_assert_true(gtk_expander_get_expanded(GTK_EXPANDER(exp1)));
+
+	viewer->collapse_all_thoughts(TRUE); /* Collapse thoughts */
+	g_assert_false(gtk_expander_get_expanded(GTK_EXPANDER(exp1)));
+
+	g_list_free(rows);
+	viewer->clear();
+	viewer->destroy();
+}
+
+static void test_gtk_viewer_get_user_messages_and_jump(void)
+{
+	AiSidekickViewer *viewer = fn_viewer_gtk_get();
+	g_assert_nonnull(viewer);
+	g_assert_nonnull(viewer->get_user_messages);
+
+	GtkWidget *widget = viewer->create_widget();
+	g_assert_nonnull(widget);
+
+	/* Empty initially */
+	GList *msgs0 = viewer->get_user_messages();
+	g_assert_null(msgs0);
+
+	/* Append 2 User messages and 1 AI message */
+	viewer->append_user_message("u_1", "Short message", FALSE, "10:00:00pm");
+	viewer->append_ai_placeholder("a_1", "10:00:01pm");
+	viewer->finalize_ai_message("a_1", "AI response", FALSE);
+	viewer->append_user_message("u_2", "This is a longer user message that exceeds thirty-six characters in total length", FALSE, "10:00:02pm");
+
+	GList *msgs = viewer->get_user_messages();
+	g_assert_cmpint(g_list_length(msgs), ==, 2);
+
+	AiViewerUserMessage *m1 = (AiViewerUserMessage *)g_list_nth_data(msgs, 0);
+	g_assert_cmpstr(m1->id_str, ==, "u_1");
+	g_assert_cmpstr(m1->text, ==, "Short message");
+
+	AiViewerUserMessage *m2 = (AiViewerUserMessage *)g_list_nth_data(msgs, 1);
+	g_assert_cmpstr(m2->id_str, ==, "u_2");
+	g_assert_cmpstr(m2->text, ==, "This is a longer user message that exceeds thirty-six characters in total length");
+
+	if (fn_free_user_messages)
+		fn_free_user_messages(msgs);
+
+	/* Test jumping to message u_2 uncollapses if collapsed and adds ai-match-highlight */
+	viewer->collapse_all_user(TRUE);
+
+	GtkWidget *child = gtk_bin_get_child(GTK_BIN(widget));
+	GtkWidget *list_box = GTK_IS_VIEWPORT(child) ? gtk_bin_get_child(GTK_BIN(child)) : child;
+	GList *rows = gtk_container_get_children(GTK_CONTAINER(list_box));
+	GtkWidget *u2_row = GTK_WIDGET(g_list_nth_data(rows, 2)); /* u1, a1, u2 */
+	g_assert_cmpint(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(u2_row), "is-collapsed")), ==, 1);
+
+	viewer->focus_message("u_2", FALSE);
+	g_assert_cmpint(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(u2_row), "is-collapsed")), ==, 0);
+	g_assert_true(gtk_style_context_has_class(gtk_widget_get_style_context(u2_row), "ai-match-highlight"));
+
+	g_list_free(rows);
+	viewer->clear();
+	viewer->destroy();
+}
+
 int main(int argc, char *argv[])
 {
 	gtk_init(&argc, &argv);
@@ -540,6 +753,9 @@ int main(int argc, char *argv[])
 	g_test_add_func("/gtk_viewer/queued_response_placement", test_gtk_viewer_queued_response_placement);
 	g_test_add_func("/gtk_viewer/copy_buttons_and_hide_thoughts", test_gtk_viewer_copy_buttons_and_hide_thoughts);
 	g_test_add_func("/gtk_viewer/focus_and_uncollapse_thoughts", test_gtk_viewer_focus_and_uncollapse_thoughts);
+	g_test_add_func("/gtk_viewer/message_collapse_expand", test_gtk_viewer_message_collapse_expand);
+	g_test_add_func("/gtk_viewer/bulk_collapse_expand", test_gtk_viewer_bulk_collapse_expand);
+	g_test_add_func("/gtk_viewer/get_user_messages_and_jump", test_gtk_viewer_get_user_messages_and_jump);
 
 	return g_test_run();
 }

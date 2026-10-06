@@ -27,6 +27,7 @@
 #include "ai_sidekick_export.h"
 #include "ai_sidekick_pref.h"
 #include <string.h>
+#include <glib/gi18n.h>
 
 /* Active UI widgets */
 static GtkWidget *gtk_scrolled_window = NULL;
@@ -362,6 +363,135 @@ static gchar *strip_thought_process(const gchar *text)
 	gchar *res = g_string_free(out, FALSE);
 	g_strstrip(res);
 	return res;
+}
+
+static gchar *get_first_line(const gchar *text)
+{
+	if (!text || !*text)
+		return g_strdup("");
+
+	const gchar *p = text;
+	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
+		p++;
+
+	if (!*p)
+		return g_strdup("");
+
+	const gchar *end = p;
+	while (*end && *end != '\r' && *end != '\n')
+		end++;
+
+	gchar *line = g_strndup(p, (gsize)(end - p));
+	g_strchomp(line);
+	return line;
+}
+
+static gchar *get_first_line_ai(const gchar *final_text)
+{
+	if (!final_text || !*final_text)
+		return g_strdup("");
+
+	gchar *cleaned = strip_thought_process(final_text);
+	gchar *line = NULL;
+
+	if (cleaned && *cleaned)
+		line = get_first_line(cleaned);
+
+	if (!line || !*line)
+	{
+		g_free(line);
+		gchar *thoughts = extract_thought_process(final_text);
+		if (thoughts && *thoughts)
+		{
+			gchar *th_line = get_first_line(thoughts);
+			if (th_line && *th_line)
+				line = g_strdup_printf("🧠 %s", th_line);
+			g_free(th_line);
+		}
+		g_free(thoughts);
+	}
+
+	g_free(cleaned);
+
+	if (!line || !*line)
+	{
+		g_free(line);
+		return g_strdup(_("(No content)"));
+	}
+
+	return line;
+}
+
+static void set_message_row_collapsed(GtkWidget *row, gboolean collapsed)
+{
+	if (!row || !GTK_IS_WIDGET(row))
+		return;
+
+	gboolean cur = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row), "is-collapsed"));
+	if (cur == collapsed)
+		return;
+
+	g_object_set_data(G_OBJECT(row), "is-collapsed", GINT_TO_POINTER(collapsed ? 1 : 0));
+
+	GtkWidget *body_widget = (GtkWidget *)g_object_get_data(G_OBJECT(row), "body-widget");
+	GtkWidget *collapsed_lbl = (GtkWidget *)g_object_get_data(G_OBJECT(row), "collapsed-label");
+	GtkWidget *collapse_btn = (GtkWidget *)g_object_get_data(G_OBJECT(row), "collapse-btn");
+
+	if (collapsed)
+	{
+		if (body_widget)
+			gtk_widget_hide(body_widget);
+		if (collapsed_lbl)
+			gtk_widget_show(collapsed_lbl);
+		if (collapse_btn)
+		{
+			gtk_button_set_label(GTK_BUTTON(collapse_btn), _("Expand"));
+			gtk_widget_set_tooltip_text(collapse_btn, _("Expand message display"));
+		}
+	}
+	else
+	{
+		if (collapsed_lbl)
+			gtk_widget_hide(collapsed_lbl);
+		if (body_widget)
+			gtk_widget_show(body_widget);
+		if (collapse_btn)
+		{
+			gtk_button_set_label(GTK_BUTTON(collapse_btn), _("Collapse"));
+			gtk_widget_set_tooltip_text(collapse_btn, _("Collapse message display"));
+		}
+	}
+}
+
+static void on_message_collapse_toggled(GtkButton *btn, gpointer user_data)
+{
+	(void)btn;
+	GtkWidget *row = GTK_WIDGET(user_data);
+	if (row && GTK_IS_WIDGET(row))
+	{
+		gboolean collapsed = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row), "is-collapsed"));
+		set_message_row_collapsed(row, !collapsed);
+	}
+}
+
+static void set_thought_blocks_expanded(GtkWidget *widget, gboolean expanded)
+{
+	if (!widget)
+		return;
+	if (g_object_get_data(G_OBJECT(widget), "is-thought-block"))
+	{
+		if (GTK_IS_EXPANDER(widget))
+			gtk_expander_set_expanded(GTK_EXPANDER(widget), expanded);
+	}
+	if (GTK_IS_CONTAINER(widget))
+	{
+		GList *children = gtk_container_get_children(GTK_CONTAINER(widget));
+		for (GList *l = children; l != NULL; l = l->next)
+		{
+			set_thought_blocks_expanded(GTK_WIDGET(l->data), expanded);
+		}
+		g_list_free(children);
+	}
 }
 
 static gboolean hide_thoughts_active = FALSE;
@@ -908,6 +1038,13 @@ static void viewer_gtk_append_user_message(const gchar *id_str, const gchar *raw
 		gtk_box_pack_end(GTK_BOX(header), browser_btn, FALSE, FALSE, 0);
 	}
 
+	/* Collapse / Expand message button */
+	GtkWidget *collapse_btn = gtk_button_new_with_label(_("Collapse"));
+	gtk_widget_set_tooltip_text(collapse_btn, _("Collapse message display"));
+	g_signal_connect(collapse_btn, "clicked", G_CALLBACK(on_message_collapse_toggled), row);
+	gtk_box_pack_end(GTK_BOX(header), collapse_btn, FALSE, FALSE, 0);
+	g_object_set_data(G_OBJECT(row), "collapse-btn", collapse_btn);
+
 	/* Copy message button */
 	GtkWidget *copy_btn = gtk_button_new_with_label("Copy");
 	gtk_widget_set_tooltip_text(copy_btn, "Copy message text to clipboard");
@@ -917,6 +1054,21 @@ static void viewer_gtk_append_user_message(const gchar *id_str, const gchar *raw
 
 	gtk_box_pack_start(GTK_BOX(vbox), header, FALSE, FALSE, 0);
 
+	/* Collapsed 1st-line preview */
+	GtkWidget *collapsed_label = gtk_label_new(NULL);
+	if (message_font && *message_font)
+		apply_custom_font(collapsed_label, message_font);
+	gtk_label_set_xalign(GTK_LABEL(collapsed_label), 0.0);
+	gtk_label_set_selectable(GTK_LABEL(collapsed_label), TRUE);
+	gtk_label_set_lines(GTK_LABEL(collapsed_label), 1);
+	gtk_label_set_ellipsize(GTK_LABEL(collapsed_label), PANGO_ELLIPSIZE_END);
+	gchar *first_line = get_first_line(raw_text);
+	gtk_label_set_text(GTK_LABEL(collapsed_label), first_line ? first_line : "");
+	g_free(first_line);
+	gtk_widget_set_no_show_all(collapsed_label, TRUE);
+	gtk_widget_hide(collapsed_label);
+	gtk_box_pack_start(GTK_BOX(vbox), collapsed_label, FALSE, FALSE, 0);
+
 	/* Body text */
 	GtkWidget *body_label = gtk_label_new(raw_text);
 	if (message_font && *message_font)
@@ -925,6 +1077,13 @@ static void viewer_gtk_append_user_message(const gchar *id_str, const gchar *raw
 	gtk_label_set_selectable(GTK_LABEL(body_label), TRUE);
 	gtk_label_set_line_wrap(GTK_LABEL(body_label), TRUE);
 	gtk_box_pack_start(GTK_BOX(vbox), body_label, FALSE, FALSE, 0);
+
+	g_object_set_data(G_OBJECT(row), "body-widget", body_label);
+	g_object_set_data(G_OBJECT(row), "collapsed-label", collapsed_label);
+	g_object_set_data(G_OBJECT(row), "is-user-msg", GINT_TO_POINTER(1));
+	g_object_set_data(G_OBJECT(row), "is-collapsed", GINT_TO_POINTER(0));
+	g_object_set_data_full(G_OBJECT(row), "id-str", g_strdup(id_str ? id_str : ""), g_free);
+	g_object_set_data_full(G_OBJECT(row), "raw-text", g_strdup(raw_text ? raw_text : ""), g_free);
 
 	gtk_widget_show_all(row);
 	gtk_list_box_insert(GTK_LIST_BOX(gtk_list_box), row, -1);
@@ -1009,10 +1168,26 @@ static void viewer_gtk_append_ai_placeholder(const gchar *id_str, const gchar *t
 
 	gtk_box_pack_start(GTK_BOX(vbox), header, FALSE, FALSE, 0);
 
+	/* Collapsed 1st-line preview */
+	GtkWidget *collapsed_label = gtk_label_new(NULL);
+	if (message_font && *message_font)
+		apply_custom_font(collapsed_label, message_font);
+	gtk_label_set_xalign(GTK_LABEL(collapsed_label), 0.0);
+	gtk_label_set_selectable(GTK_LABEL(collapsed_label), TRUE);
+	gtk_label_set_lines(GTK_LABEL(collapsed_label), 1);
+	gtk_label_set_ellipsize(GTK_LABEL(collapsed_label), PANGO_ELLIPSIZE_END);
+	gtk_widget_set_no_show_all(collapsed_label, TRUE);
+	gtk_widget_hide(collapsed_label);
+	gtk_box_pack_start(GTK_BOX(vbox), collapsed_label, FALSE, FALSE, 0);
+
 	/* Content container */
 	active_ai_content_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
 	gtk_box_pack_start(GTK_BOX(vbox), active_ai_content_box, FALSE, FALSE, 0);
 	g_object_set_data(G_OBJECT(row), "content-box", active_ai_content_box);
+	g_object_set_data(G_OBJECT(row), "body-widget", active_ai_content_box);
+	g_object_set_data(G_OBJECT(row), "collapsed-label", collapsed_label);
+	g_object_set_data(G_OBJECT(row), "is-ai-msg", GINT_TO_POINTER(1));
+	g_object_set_data(G_OBJECT(row), "is-collapsed", GINT_TO_POINTER(0));
 
 	/* Interim stream label */
 	active_ai_stream_label = gtk_label_new("");
@@ -1116,10 +1291,32 @@ static void viewer_gtk_finalize_ai_message(const gchar *id_str, const gchar *fin
 		gtk_widget_show_all(content_box);
 	}
 
-	/* Show header action buttons: View in Browser, Copy, Copy Thoughts */
+	/* Update collapsed 1st-line preview */
+	GtkWidget *collapsed_lbl = (GtkWidget *)g_object_get_data(G_OBJECT(row), "collapsed-label");
+	if (collapsed_lbl && GTK_IS_LABEL(collapsed_lbl))
+	{
+		gchar *first_line = get_first_line_ai(final_text);
+		gtk_label_set_text(GTK_LABEL(collapsed_lbl), first_line ? first_line : "");
+		g_free(first_line);
+	}
+
+	/* Show header action buttons: Collapse, View in Browser, Copy, Copy Thoughts */
 	GtkWidget *header = (GtkWidget *)g_object_get_data(G_OBJECT(row), "header-box");
 	if (header && GTK_IS_BOX(header))
 	{
+		/* Collapse / Expand message button */
+		GtkWidget *collapse_btn = (GtkWidget *)g_object_get_data(G_OBJECT(row), "collapse-btn");
+		if (!collapse_btn)
+		{
+			gboolean is_coll = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row), "is-collapsed"));
+			collapse_btn = gtk_button_new_with_label(is_coll ? _("Expand") : _("Collapse"));
+			gtk_widget_set_tooltip_text(collapse_btn, is_coll ? _("Expand message display") : _("Collapse message display"));
+			g_signal_connect(collapse_btn, "clicked", G_CALLBACK(on_message_collapse_toggled), row);
+			gtk_box_pack_end(GTK_BOX(header), collapse_btn, FALSE, FALSE, 0);
+			g_object_set_data(G_OBJECT(row), "collapse-btn", collapse_btn);
+			gtk_widget_show(collapse_btn);
+		}
+
 		if (ai_sidekick_has_math(final_text))
 		{
 			GtkWidget *browser_btn = gtk_button_new_with_label("↗ View in Browser");
@@ -1154,6 +1351,16 @@ static void viewer_gtk_finalize_ai_message(const gchar *id_str, const gchar *fin
 		{
 			g_free(thoughts);
 		}
+	}
+
+	/* Maintain collapsed state if previously marked */
+	gboolean is_coll = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row), "is-collapsed"));
+	if (is_coll)
+	{
+		if (content_box)
+			gtk_widget_hide(content_box);
+		if (collapsed_lbl)
+			gtk_widget_show(collapsed_lbl);
 	}
 
 	active_ai_row = NULL;
@@ -1283,6 +1490,79 @@ static gboolean on_focus_scroll_idle(gpointer user_data)
 	return G_SOURCE_REMOVE;
 }
 
+static void viewer_gtk_collapse_all_user(gboolean collapse)
+{
+	if (!gtk_list_box)
+		return;
+
+	GList *children = gtk_container_get_children(GTK_CONTAINER(gtk_list_box));
+	for (GList *l = children; l != NULL; l = l->next)
+	{
+		GtkWidget *row = GTK_WIDGET(l->data);
+		if (g_object_get_data(G_OBJECT(row), "is-user-msg"))
+		{
+			set_message_row_collapsed(row, collapse);
+		}
+	}
+	g_list_free(children);
+}
+
+static void viewer_gtk_collapse_all_ai(gboolean collapse)
+{
+	if (!gtk_list_box)
+		return;
+
+	GList *children = gtk_container_get_children(GTK_CONTAINER(gtk_list_box));
+	for (GList *l = children; l != NULL; l = l->next)
+	{
+		GtkWidget *row = GTK_WIDGET(l->data);
+		if (g_object_get_data(G_OBJECT(row), "is-ai-msg"))
+		{
+			set_message_row_collapsed(row, collapse);
+		}
+	}
+	g_list_free(children);
+}
+
+static void viewer_gtk_collapse_all_thoughts(gboolean collapse)
+{
+	if (!gtk_list_box || hide_thoughts_active)
+		return;
+
+	set_thought_blocks_expanded(gtk_list_box, !collapse);
+
+	if (!collapse)
+	{
+		/* If expanding thoughts, ensure any AI message row containing thoughts is uncollapsed */
+		GList *children = gtk_container_get_children(GTK_CONTAINER(gtk_list_box));
+		for (GList *l = children; l != NULL; l = l->next)
+		{
+			GtkWidget *row = GTK_WIDGET(l->data);
+			if (g_object_get_data(G_OBJECT(row), "is-ai-msg"))
+			{
+				gboolean has_thought = FALSE;
+				GtkWidget *content_box = (GtkWidget *)g_object_get_data(G_OBJECT(row), "content-box");
+				if (content_box && GTK_IS_CONTAINER(content_box))
+				{
+					GList *c_kids = gtk_container_get_children(GTK_CONTAINER(content_box));
+					for (GList *k = c_kids; k != NULL; k = k->next)
+					{
+						if (g_object_get_data(G_OBJECT(k->data), "is-thought-block"))
+						{
+							has_thought = TRUE;
+							break;
+						}
+					}
+					g_list_free(c_kids);
+				}
+				if (has_thought)
+					set_message_row_collapsed(row, FALSE);
+			}
+		}
+		g_list_free(children);
+	}
+}
+
 static void viewer_gtk_focus_message(const gchar *id_str, gboolean uncollapse_thoughts)
 {
 	if (!id_str || !message_rows)
@@ -1291,6 +1571,9 @@ static void viewer_gtk_focus_message(const gchar *id_str, gboolean uncollapse_th
 	GtkWidget *row = (GtkWidget *)g_hash_table_lookup(message_rows, id_str);
 	if (!row)
 		return;
+
+	/* If message was collapsed, uncollapse it so the match is visible */
+	set_message_row_collapsed(row, FALSE);
 
 	if (uncollapse_thoughts)
 	{
@@ -1312,6 +1595,48 @@ static void viewer_gtk_focus_message(const gchar *id_str, gboolean uncollapse_th
 	g_idle_add(on_focus_scroll_idle, fsd);
 }
 
+static GList *viewer_gtk_get_user_messages(void)
+{
+	if (!gtk_list_box)
+		return NULL;
+
+	GList *result = NULL;
+	GList *children = gtk_container_get_children(GTK_CONTAINER(gtk_list_box));
+	for (GList *l = children; l != NULL; l = l->next)
+	{
+		GtkWidget *row = GTK_WIDGET(l->data);
+		if (GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row), "is-user-msg")) == 1)
+		{
+			const gchar *id_str = (const gchar *)g_object_get_data(G_OBJECT(row), "id-str");
+			const gchar *raw_text = (const gchar *)g_object_get_data(G_OBJECT(row), "raw-text");
+			if (id_str && *id_str)
+			{
+				AiViewerUserMessage *um = g_new0(AiViewerUserMessage, 1);
+				um->id_str = g_strdup(id_str);
+				um->text = g_strdup(raw_text ? raw_text : "");
+				result = g_list_append(result, um);
+			}
+		}
+	}
+	g_list_free(children);
+	return result;
+}
+
+void ai_sidekick_free_user_messages(GList *list)
+{
+	for (GList *l = list; l != NULL; l = l->next)
+	{
+		AiViewerUserMessage *um = (AiViewerUserMessage *)l->data;
+		if (um)
+		{
+			g_free(um->id_str);
+			g_free(um->text);
+			g_free(um);
+		}
+	}
+	g_list_free(list);
+}
+
 /* Singleton vtable instance */
 static AiSidekickViewer gtk_viewer_instance = {
 	.name = "gtk-native",
@@ -1325,8 +1650,12 @@ static AiSidekickViewer gtk_viewer_instance = {
 	.apply_theme = viewer_gtk_apply_theme,
 	.set_hide_thoughts = viewer_gtk_set_hide_thoughts,
 	.focus_message = viewer_gtk_focus_message,
+	.get_user_messages = viewer_gtk_get_user_messages,
 	.clear = viewer_gtk_clear,
 	.destroy = viewer_gtk_destroy,
+	.collapse_all_user = viewer_gtk_collapse_all_user,
+	.collapse_all_ai = viewer_gtk_collapse_all_ai,
+	.collapse_all_thoughts = viewer_gtk_collapse_all_thoughts,
 };
 
 AiSidekickViewer *ai_sidekick_viewer_gtk_get(void)

@@ -43,6 +43,7 @@ static AIHistoryPanel *history_panel = NULL;
 static GtkWidget *chat_textview = NULL;
 static GtkWidget *chat_input_textview = NULL;
 static GtkWidget *chat_input_scroll = NULL;
+static GtkWidget *hide_thoughts_chk = NULL;
 static GString *chat_history = NULL;
 static AiSidekickViewer *current_viewer = NULL;
 
@@ -697,13 +698,6 @@ static void on_send_button_clicked(GtkButton *button, gpointer user_data)
 	g_free(message);
 }
 
-static void on_open_session_in_browser_clicked(GtkButton *btn, gpointer user_data)
-{
-	(void)btn;
-	(void)user_data;
-	ai_sidekick_chat_open_browser(NULL, TRUE);
-}
-
 static void on_clear_chat_clicked(GtkButton *btn, gpointer user_data)
 {
 	(void)btn;
@@ -894,6 +888,251 @@ static void on_export_clicked(GtkButton *btn, gpointer user_data)
 
 	gtk_widget_show_all(menu);
 	gtk_menu_popup_at_widget(GTK_MENU(menu), GTK_WIDGET(btn), GDK_GRAVITY_SOUTH_WEST, GDK_GRAVITY_NORTH_WEST, NULL);
+}
+
+static void closure_free_data(gpointer data, GClosure *closure)
+{
+	(void)closure;
+	g_free(data);
+}
+
+static gchar *format_jump_menu_label(const gchar *text)
+{
+	if (!text || !*text)
+		return g_strdup(_("(Empty message)"));
+
+	/* Skip leading whitespace */
+	const gchar *p = text;
+	while (*p && g_ascii_isspace(*p))
+		p++;
+
+	if (!*p)
+		return g_strdup(_("(Empty message)"));
+
+	/* Normalize whitespace (collapse multiple spaces/newlines/tabs to single space) */
+	GString *res = g_string_new("");
+	gboolean in_space = FALSE;
+	const gchar *iter = p;
+	while (*iter)
+	{
+		gunichar ch = g_utf8_get_char(iter);
+		if (g_unichar_isspace(ch))
+		{
+			if (!in_space && res->len > 0)
+			{
+				g_string_append_c(res, ' ');
+				in_space = TRUE;
+			}
+		}
+		else
+		{
+			gchar buf[8] = {0};
+			gint len = g_unichar_to_utf8(ch, buf);
+			g_string_append_len(res, buf, len);
+			in_space = FALSE;
+		}
+		iter = g_utf8_next_char(iter);
+	}
+
+	gchar *cleaned = g_string_free(res, FALSE);
+	g_strstrip(cleaned);
+
+	if (!*cleaned)
+	{
+		g_free(cleaned);
+		return g_strdup(_("(Empty message)"));
+	}
+
+	glong char_count = g_utf8_strlen(cleaned, -1);
+	if (char_count > 36)
+	{
+		gchar *end_ptr = g_utf8_offset_to_pointer(cleaned, 36);
+		gchar *truncated = g_strndup(cleaned, end_ptr - cleaned);
+		g_strstrip(truncated);
+		gchar *result = g_strdup_printf("%s...", truncated);
+		g_free(truncated);
+		g_free(cleaned);
+		return result;
+	}
+
+	return cleaned;
+}
+
+static void on_jump_to_item_activated(GtkMenuItem *item, gpointer user_data)
+{
+	(void)item;
+	const gchar *id_str = (const gchar *)user_data;
+	if (id_str && current_viewer && current_viewer->focus_message)
+	{
+		current_viewer->focus_message(id_str, FALSE);
+	}
+}
+
+static void on_jump_to_clicked(GtkButton *btn, gpointer user_data)
+{
+	(void)user_data;
+	GtkWidget *menu = gtk_menu_new();
+
+	GList *messages = NULL;
+	if (current_viewer && current_viewer->get_user_messages)
+	{
+		messages = current_viewer->get_user_messages();
+	}
+
+	if (!messages)
+	{
+		GtkWidget *item = gtk_menu_item_new_with_label(_("No user messages"));
+		gtk_widget_set_sensitive(item, FALSE);
+		gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+	}
+	else
+	{
+		for (GList *l = messages; l != NULL; l = l->next)
+		{
+			AiViewerUserMessage *um = (AiViewerUserMessage *)l->data;
+			if (!um)
+				continue;
+
+			gchar *label = format_jump_menu_label(um->text);
+			GtkWidget *item = gtk_menu_item_new_with_label(label);
+			g_free(label);
+
+			if (um->text && *um->text)
+				gtk_widget_set_tooltip_text(item, um->text);
+
+			g_signal_connect_data(item, "activate", G_CALLBACK(on_jump_to_item_activated),
+			                      g_strdup(um->id_str), closure_free_data, 0);
+			gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+		}
+		ai_sidekick_free_user_messages(messages);
+	}
+
+	gtk_widget_show_all(menu);
+	gtk_menu_popup_at_widget(GTK_MENU(menu), GTK_WIDGET(btn),
+	                         GDK_GRAVITY_SOUTH_WEST, GDK_GRAVITY_NORTH_WEST, NULL);
+}
+
+static void on_menu_collapse_user_activated(GtkMenuItem *item, gpointer user_data)
+{
+	(void)item;
+	(void)user_data;
+	if (current_viewer && current_viewer->collapse_all_user)
+		current_viewer->collapse_all_user(TRUE);
+}
+
+static void on_menu_expand_user_activated(GtkMenuItem *item, gpointer user_data)
+{
+	(void)item;
+	(void)user_data;
+	if (current_viewer && current_viewer->collapse_all_user)
+		current_viewer->collapse_all_user(FALSE);
+}
+
+static void on_menu_collapse_ai_activated(GtkMenuItem *item, gpointer user_data)
+{
+	(void)item;
+	(void)user_data;
+	if (current_viewer && current_viewer->collapse_all_ai)
+		current_viewer->collapse_all_ai(TRUE);
+}
+
+static void on_menu_expand_ai_activated(GtkMenuItem *item, gpointer user_data)
+{
+	(void)item;
+	(void)user_data;
+	if (current_viewer && current_viewer->collapse_all_ai)
+		current_viewer->collapse_all_ai(FALSE);
+}
+
+static void on_menu_collapse_thought_activated(GtkMenuItem *item, gpointer user_data)
+{
+	(void)item;
+	(void)user_data;
+	if (current_viewer && current_viewer->collapse_all_thoughts)
+		current_viewer->collapse_all_thoughts(TRUE);
+}
+
+static void on_menu_expand_thought_activated(GtkMenuItem *item, gpointer user_data)
+{
+	(void)item;
+	(void)user_data;
+	if (current_viewer && current_viewer->collapse_all_thoughts)
+		current_viewer->collapse_all_thoughts(FALSE);
+}
+
+static void on_menu_browser_view_activated(GtkMenuItem *item, gpointer user_data)
+{
+	(void)item;
+	(void)user_data;
+	ai_sidekick_chat_open_browser(NULL, TRUE);
+}
+
+static void on_hamburger_menu_clicked(GtkButton *btn, gpointer user_data)
+{
+	(void)user_data;
+	GtkWidget *menu = gtk_menu_new();
+
+	/* Collapse submenu */
+	GtkWidget *collapse_item = gtk_menu_item_new_with_label(_("Collapse"));
+	GtkWidget *collapse_submenu = gtk_menu_new();
+
+	GtkWidget *c_user = gtk_menu_item_new_with_label(_("User Message"));
+	g_signal_connect(c_user, "activate", G_CALLBACK(on_menu_collapse_user_activated), NULL);
+	gtk_menu_shell_append(GTK_MENU_SHELL(collapse_submenu), c_user);
+
+	GtkWidget *c_ai = gtk_menu_item_new_with_label(_("AI Message"));
+	g_signal_connect(c_ai, "activate", G_CALLBACK(on_menu_collapse_ai_activated), NULL);
+	gtk_menu_shell_append(GTK_MENU_SHELL(collapse_submenu), c_ai);
+
+	GtkWidget *c_thought = gtk_menu_item_new_with_label(_("AI Thought"));
+	g_signal_connect(c_thought, "activate", G_CALLBACK(on_menu_collapse_thought_activated), NULL);
+	gtk_menu_shell_append(GTK_MENU_SHELL(collapse_submenu), c_thought);
+
+	gtk_menu_item_set_submenu(GTK_MENU_ITEM(collapse_item), collapse_submenu);
+	gtk_menu_shell_append(GTK_MENU_SHELL(menu), collapse_item);
+
+	/* Expand submenu */
+	GtkWidget *expand_item = gtk_menu_item_new_with_label(_("Expand"));
+	GtkWidget *expand_submenu = gtk_menu_new();
+
+	GtkWidget *e_user = gtk_menu_item_new_with_label(_("User Message"));
+	g_signal_connect(e_user, "activate", G_CALLBACK(on_menu_expand_user_activated), NULL);
+	gtk_menu_shell_append(GTK_MENU_SHELL(expand_submenu), e_user);
+
+	GtkWidget *e_ai = gtk_menu_item_new_with_label(_("AI Message"));
+	g_signal_connect(e_ai, "activate", G_CALLBACK(on_menu_expand_ai_activated), NULL);
+	gtk_menu_shell_append(GTK_MENU_SHELL(expand_submenu), e_ai);
+
+	GtkWidget *e_thought = gtk_menu_item_new_with_label(_("AI Thought"));
+	g_signal_connect(e_thought, "activate", G_CALLBACK(on_menu_expand_thought_activated), NULL);
+	gtk_menu_shell_append(GTK_MENU_SHELL(expand_submenu), e_thought);
+
+	gtk_menu_item_set_submenu(GTK_MENU_ITEM(expand_item), expand_submenu);
+	gtk_menu_shell_append(GTK_MENU_SHELL(menu), expand_item);
+
+	/* Gray out 'AI Thought' if Chat-level 'Hide Thoughts' is checked */
+	gboolean hide_thoughts = FALSE;
+	if (hide_thoughts_chk && GTK_IS_TOGGLE_BUTTON(hide_thoughts_chk))
+		hide_thoughts = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(hide_thoughts_chk));
+
+	if (hide_thoughts)
+	{
+		gtk_widget_set_sensitive(c_thought, FALSE);
+		gtk_widget_set_sensitive(e_thought, FALSE);
+	}
+
+	/* Separator */
+	GtkWidget *sep = gtk_separator_menu_item_new();
+	gtk_menu_shell_append(GTK_MENU_SHELL(menu), sep);
+
+	/* Browser view */
+	GtkWidget *browser_item = gtk_menu_item_new_with_label(_("Browser View"));
+	g_signal_connect(browser_item, "activate", G_CALLBACK(on_menu_browser_view_activated), NULL);
+	gtk_menu_shell_append(GTK_MENU_SHELL(menu), browser_item);
+
+	gtk_widget_show_all(menu);
+	gtk_menu_popup_at_widget(GTK_MENU(menu), GTK_WIDGET(btn),
+	                         GDK_GRAVITY_SOUTH_EAST, GDK_GRAVITY_NORTH_EAST, NULL);
 }
 
 static void on_paned_position_changed(GObject *gobject, GParamSpec *pspec, gpointer user_data)
@@ -1214,15 +1453,25 @@ GtkWidget *chat_panel_create(void)
 	g_signal_connect(history_btn, "clicked", G_CALLBACK(on_history_button_clicked), NULL);
 	gtk_box_pack_start(GTK_BOX(top_bar), history_btn, FALSE, FALSE, 2);
 
-	GtkWidget *hide_thoughts_chk = gtk_check_button_new_with_label(_("Hide Thoughts"));
+	hide_thoughts_chk = gtk_check_button_new_with_label(_("Hide Thoughts"));
 	gtk_widget_set_tooltip_text(hide_thoughts_chk, _("Hide thought process blocks in AI responses"));
 	g_signal_connect(hide_thoughts_chk, "toggled", G_CALLBACK(on_hide_thoughts_toggled), NULL);
 	gtk_box_pack_start(GTK_BOX(top_bar), hide_thoughts_chk, FALSE, FALSE, 4);
 
-	GtkWidget *browser_btn = gtk_button_new_with_label("↗ Browser View");
-	gtk_widget_set_tooltip_text(browser_btn, _("Open full chat session in default browser (supports MathJax)"));
-	g_signal_connect(browser_btn, "clicked", G_CALLBACK(on_open_session_in_browser_clicked), NULL);
-	gtk_box_pack_end(GTK_BOX(top_bar), browser_btn, FALSE, FALSE, 0);
+	GtkWidget *menu_btn = gtk_button_new();
+	GtkIconTheme *icon_theme = gtk_icon_theme_get_default();
+	if (icon_theme && gtk_icon_theme_has_icon(icon_theme, "open-menu-symbolic"))
+	{
+		GtkWidget *menu_icon = gtk_image_new_from_icon_name("open-menu-symbolic", GTK_ICON_SIZE_BUTTON);
+		gtk_button_set_image(GTK_BUTTON(menu_btn), menu_icon);
+	}
+	else
+	{
+		gtk_button_set_label(GTK_BUTTON(menu_btn), "☰");
+	}
+	gtk_widget_set_tooltip_text(menu_btn, _("Chat options menu"));
+	g_signal_connect(menu_btn, "clicked", G_CALLBACK(on_hamburger_menu_clicked), NULL);
+	gtk_box_pack_end(GTK_BOX(top_bar), menu_btn, FALSE, FALSE, 0);
 
 	GtkWidget *export_btn = gtk_button_new_with_label(_("Export ▾"));
 	gtk_widget_set_tooltip_text(export_btn, _("Export entire conversation to Markdown or HTML"));
@@ -1233,6 +1482,11 @@ GtkWidget *chat_panel_create(void)
 	gtk_widget_set_tooltip_text(clear_btn, _("Clear current chat display"));
 	g_signal_connect(clear_btn, "clicked", G_CALLBACK(on_clear_chat_clicked), NULL);
 	gtk_box_pack_end(GTK_BOX(top_bar), clear_btn, FALSE, FALSE, 0);
+
+	GtkWidget *jump_btn = gtk_button_new_with_label(_("Jump to ▾"));
+	gtk_widget_set_tooltip_text(jump_btn, _("Jump to a user message in conversation"));
+	g_signal_connect(jump_btn, "clicked", G_CALLBACK(on_jump_to_clicked), NULL);
+	gtk_box_pack_end(GTK_BOX(top_bar), jump_btn, FALSE, FALSE, 0);
 
 	gtk_box_pack_start(GTK_BOX(chat_vbox), top_bar, FALSE, FALSE, 0);
 
@@ -1363,6 +1617,7 @@ void chat_panel_cleanup(void)
 		chat_textview = NULL;
 		chat_input_textview = NULL;
 		chat_input_scroll = NULL;
+		hide_thoughts_chk = NULL;
 	}
 
 	if (chat_history)

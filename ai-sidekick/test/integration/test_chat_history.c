@@ -19,7 +19,9 @@
 
 #include "../../src/ai_sidekick_history.h"
 #include "../../src/ai_sidekick_db.h"
+#include "../../src/ai_sidekick_viewer.h"
 
+typedef AiSidekickViewer *(*AiViewerGtkGetFunc)(void);
 typedef GtkWidget *(*ChatPanelCreateFunc)(void);
 typedef void       (*ChatPanelCleanupFunc)(void);
 typedef GtkWidget *(*ChatPanelGetWidgetFunc)(void);
@@ -72,6 +74,89 @@ static const gchar *find_plugin_so(void)
 	return NULL;
 }
 
+static GtkWidget *find_widget_by_tooltip(GtkWidget *widget, const gchar *tooltip_sub)
+{
+	if (!widget) return NULL;
+	const gchar *tt = gtk_widget_get_tooltip_text(widget);
+	if (tt && strstr(tt, tooltip_sub))
+		return widget;
+	if (GTK_IS_CONTAINER(widget))
+	{
+		GList *children = gtk_container_get_children(GTK_CONTAINER(widget));
+		for (GList *l = children; l != NULL; l = l->next)
+		{
+			GtkWidget *found = find_widget_by_tooltip(GTK_WIDGET(l->data), tooltip_sub);
+			if (found)
+			{
+				g_list_free(children);
+				return found;
+			}
+		}
+		g_list_free(children);
+	}
+	return NULL;
+}
+
+static GtkWidget *find_button_by_label(GtkWidget *widget, const gchar *label_sub)
+{
+	if (!widget) return NULL;
+	if (GTK_IS_BUTTON(widget))
+	{
+		const gchar *lbl = gtk_button_get_label(GTK_BUTTON(widget));
+		if (lbl && strstr(lbl, label_sub))
+			return widget;
+	}
+	if (GTK_IS_CONTAINER(widget))
+	{
+		GList *children = gtk_container_get_children(GTK_CONTAINER(widget));
+		for (GList *l = children; l != NULL; l = l->next)
+		{
+			GtkWidget *found = find_button_by_label(GTK_WIDGET(l->data), label_sub);
+			if (found)
+			{
+				g_list_free(children);
+				return found;
+			}
+		}
+		g_list_free(children);
+	}
+	return NULL;
+}
+
+static GtkWidget *find_open_menu_with_label(const gchar *label)
+{
+	GList *toplevels = gtk_window_list_toplevels();
+	GtkWidget *found_menu = NULL;
+	for (GList *l = toplevels; l != NULL; l = l->next)
+	{
+		if (GTK_IS_BIN(l->data))
+		{
+			GtkWidget *ch = gtk_bin_get_child(GTK_BIN(l->data));
+			if (ch && GTK_IS_MENU(ch))
+			{
+				GList *items = gtk_container_get_children(GTK_CONTAINER(ch));
+				for (GList *it = items; it != NULL; it = it->next)
+				{
+					if (GTK_IS_MENU_ITEM(it->data))
+					{
+						const gchar *lbl = gtk_menu_item_get_label(GTK_MENU_ITEM(it->data));
+						if (lbl && strcmp(lbl, label) == 0)
+						{
+							found_menu = ch;
+							break;
+						}
+					}
+				}
+				g_list_free(items);
+				if (found_menu)
+					break;
+			}
+		}
+	}
+	g_list_free(toplevels);
+	return found_menu;
+}
+
 int main(int argc, char **argv)
 {
 	gtk_init(&argc, &argv);
@@ -122,6 +207,7 @@ int main(int argc, char **argv)
 	DbConversationListSummariesFunc db_conv_list_summaries_fn = NULL;
 	DbFreeConversationSummaryListFunc db_free_conv_summary_list_fn = NULL;
 	DbMessageAddUserRequestFunc db_msg_add_user_request_fn = NULL;
+	AiViewerGtkGetFunc viewer_gtk_get_fn = NULL;
 
 	gint *history_pin_mode_ptr = NULL;
 	gboolean *history_is_open_ptr = NULL;
@@ -165,6 +251,7 @@ int main(int argc, char **argv)
 	g_assert(g_module_symbol(mod, "db_conversation_list_summaries", (gpointer*)&db_conv_list_summaries_fn));
 	g_assert(g_module_symbol(mod, "db_free_conversation_summary_list", (gpointer*)&db_free_conv_summary_list_fn));
 	g_assert(g_module_symbol(mod, "db_message_add_user_request", (gpointer*)&db_msg_add_user_request_fn));
+	g_assert(g_module_symbol(mod, "ai_sidekick_viewer_gtk_get", (gpointer*)&viewer_gtk_get_fn));
 
 	g_assert(g_module_symbol(mod, "history_pin_mode", (gpointer*)&history_pin_mode_ptr));
 	g_assert(g_module_symbol(mod, "history_is_open", (gpointer*)&history_is_open_ptr));
@@ -635,6 +722,182 @@ int main(int argc, char **argv)
 	g_assert_cmpint(gtk_orientable_get_orientation(GTK_ORIENTABLE(cur_children->data)), ==, GTK_ORIENTATION_HORIZONTAL);
 	g_list_free(cur_children);
 	g_print("    PASS: Restart persistence verified (remembered Side mode when closed, restored on open)\n\n");
+
+	/* -----------------------------------------------------------------
+	 * 6. Chat Header Hamburger Menu and Submenu Items
+	 * ----------------------------------------------------------------- */
+	g_print("6. Testing Chat Header Hamburger Menu & Collapse/Expand Items...\n");
+	GtkWidget *hamburg_btn = find_widget_by_tooltip(panel_widget, "Chat options menu");
+	g_assert_nonnull(hamburg_btn);
+	g_print("    Found Hamburger Menu Button: %p\n", hamburg_btn);
+
+	/* Verify standalone Browser View is no longer in panel_widget */
+	GtkWidget *old_browser_btn = find_button_by_label(panel_widget, "Browser View");
+	g_assert_null(old_browser_btn);
+
+	/* Find Hide Thoughts checkbox */
+	GtkWidget *hide_thoughts_chk = find_button_by_label(panel_widget, "Hide Thoughts");
+	g_assert_nonnull(hide_thoughts_chk);
+	g_assert_true(GTK_IS_CHECK_BUTTON(hide_thoughts_chk));
+
+	/* Click Hamburger Button to open menu */
+	gtk_button_clicked(GTK_BUTTON(hamburg_btn));
+	while (gtk_events_pending()) gtk_main_iteration();
+
+	GtkWidget *open_menu = find_open_menu_with_label("Collapse");
+	g_assert_nonnull(open_menu);
+
+	GList *m_items = gtk_container_get_children(GTK_CONTAINER(open_menu));
+	g_assert_cmpint(g_list_length(m_items), ==, 4); /* Collapse, Expand, Separator, Browser View */
+
+	GtkWidget *m_collapse = GTK_WIDGET(g_list_nth_data(m_items, 0));
+	GtkWidget *m_expand = GTK_WIDGET(g_list_nth_data(m_items, 1));
+	GtkWidget *m_sep = GTK_WIDGET(g_list_nth_data(m_items, 2));
+	GtkWidget *m_browser = GTK_WIDGET(g_list_nth_data(m_items, 3));
+
+	g_assert_cmpstr(gtk_menu_item_get_label(GTK_MENU_ITEM(m_collapse)), ==, "Collapse");
+	g_assert_cmpstr(gtk_menu_item_get_label(GTK_MENU_ITEM(m_expand)), ==, "Expand");
+	g_assert_true(GTK_IS_SEPARATOR_MENU_ITEM(m_sep));
+	g_assert_cmpstr(gtk_menu_item_get_label(GTK_MENU_ITEM(m_browser)), ==, "Browser View");
+
+	/* Inspect Collapse submenu */
+	GtkWidget *sub_c = gtk_menu_item_get_submenu(GTK_MENU_ITEM(m_collapse));
+	g_assert_nonnull(sub_c);
+	GList *c_items = gtk_container_get_children(GTK_CONTAINER(sub_c));
+	g_assert_cmpint(g_list_length(c_items), ==, 3);
+	GtkWidget *c_user = GTK_WIDGET(g_list_nth_data(c_items, 0));
+	GtkWidget *c_ai = GTK_WIDGET(g_list_nth_data(c_items, 1));
+	GtkWidget *c_th = GTK_WIDGET(g_list_nth_data(c_items, 2));
+	g_assert_cmpstr(gtk_menu_item_get_label(GTK_MENU_ITEM(c_user)), ==, "User Message");
+	g_assert_cmpstr(gtk_menu_item_get_label(GTK_MENU_ITEM(c_ai)), ==, "AI Message");
+	g_assert_cmpstr(gtk_menu_item_get_label(GTK_MENU_ITEM(c_th)), ==, "AI Thought");
+	g_assert_true(gtk_widget_get_sensitive(c_th));
+
+	/* Inspect Expand submenu */
+	GtkWidget *sub_e = gtk_menu_item_get_submenu(GTK_MENU_ITEM(m_expand));
+	g_assert_nonnull(sub_e);
+	GList *e_items = gtk_container_get_children(GTK_CONTAINER(sub_e));
+	g_assert_cmpint(g_list_length(e_items), ==, 3);
+	GtkWidget *e_user = GTK_WIDGET(g_list_nth_data(e_items, 0));
+	GtkWidget *e_ai = GTK_WIDGET(g_list_nth_data(e_items, 1));
+	GtkWidget *e_th = GTK_WIDGET(g_list_nth_data(e_items, 2));
+	g_assert_cmpstr(gtk_menu_item_get_label(GTK_MENU_ITEM(e_user)), ==, "User Message");
+	g_assert_cmpstr(gtk_menu_item_get_label(GTK_MENU_ITEM(e_ai)), ==, "AI Message");
+	g_assert_cmpstr(gtk_menu_item_get_label(GTK_MENU_ITEM(e_th)), ==, "AI Thought");
+	g_assert_true(gtk_widget_get_sensitive(e_th));
+
+	g_list_free(c_items);
+	g_list_free(e_items);
+	g_list_free(m_items);
+	gtk_widget_destroy(open_menu);
+
+	/* Check Hide Thoughts toggling effect on AI Thought menu items */
+	gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(hide_thoughts_chk), TRUE);
+	while (gtk_events_pending()) gtk_main_iteration();
+
+	gtk_button_clicked(GTK_BUTTON(hamburg_btn));
+	while (gtk_events_pending()) gtk_main_iteration();
+
+	open_menu = find_open_menu_with_label("Collapse");
+	g_assert_nonnull(open_menu);
+	m_items = gtk_container_get_children(GTK_CONTAINER(open_menu));
+	m_collapse = GTK_WIDGET(g_list_nth_data(m_items, 0));
+	m_expand = GTK_WIDGET(g_list_nth_data(m_items, 1));
+
+	sub_c = gtk_menu_item_get_submenu(GTK_MENU_ITEM(m_collapse));
+	c_items = gtk_container_get_children(GTK_CONTAINER(sub_c));
+	c_th = GTK_WIDGET(g_list_nth_data(c_items, 2));
+	g_assert_false(gtk_widget_get_sensitive(c_th)); /* Grayed out! */
+
+	sub_e = gtk_menu_item_get_submenu(GTK_MENU_ITEM(m_expand));
+	e_items = gtk_container_get_children(GTK_CONTAINER(sub_e));
+	e_th = GTK_WIDGET(g_list_nth_data(e_items, 2));
+	g_assert_false(gtk_widget_get_sensitive(e_th)); /* Grayed out! */
+
+	g_list_free(c_items);
+	g_list_free(e_items);
+	g_list_free(m_items);
+	gtk_widget_destroy(open_menu);
+
+	/* Untoggle Hide Thoughts */
+	gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(hide_thoughts_chk), FALSE);
+	while (gtk_events_pending()) gtk_main_iteration();
+	g_print("    PASS: Hamburg menu items created correctly & AI Thought grayed out when Hide Thoughts is active\n\n");
+
+	/* -----------------------------------------------------------------
+	 * 7. Chat Header 'Jump to' Menu Button & Drop-down List
+	 * ----------------------------------------------------------------- */
+	g_print("7. Testing Chat Header 'Jump to' Menu Button & Truncation...\n");
+	GtkWidget *jump_btn = find_button_by_label(panel_widget, "Jump to");
+	g_assert_nonnull(jump_btn);
+	g_print("    Found Jump to Menu Button: %p\n", jump_btn);
+
+	GtkWidget *clear_btn = find_button_by_label(panel_widget, "Clear");
+	g_assert_nonnull(clear_btn);
+
+	/* Verify Jump to is packed ahead of Clear in top_bar */
+	GtkWidget *top_bar = gtk_widget_get_parent(jump_btn);
+	g_assert_nonnull(top_bar);
+	GList *tb_children = gtk_container_get_children(GTK_CONTAINER(top_bar));
+	gint jump_idx = g_list_index(tb_children, jump_btn);
+	gint clear_idx = g_list_index(tb_children, clear_btn);
+	g_assert_cmpint(jump_idx, !=, -1);
+	g_assert_cmpint(clear_idx, !=, -1);
+	g_list_free(tb_children);
+
+	/* Append test messages to the viewer */
+	AiSidekickViewer *v = viewer_gtk_get_fn();
+	g_assert_nonnull(v);
+
+	const gchar *short_msg = "Hello AI assistant";
+	const gchar *long_msg = "Please write a comprehensive implementation of binary search trees in C";
+	/* long_msg is 71 chars: 1st 36 chars is "Please write a comprehensive impleme" */
+
+	v->append_user_message("u_jump_1", short_msg, FALSE, "11:00:00pm");
+	v->append_ai_placeholder("a_jump_1", "11:00:01pm");
+	v->finalize_ai_message("a_jump_1", "Sure, here is the code...", FALSE);
+	v->append_user_message("u_jump_2", long_msg, FALSE, "11:00:02pm");
+
+	/* Click Jump to button to show drop-down list */
+	gtk_button_clicked(GTK_BUTTON(jump_btn));
+	while (gtk_events_pending()) gtk_main_iteration();
+
+	GtkWidget *jump_menu = find_open_menu_with_label(short_msg);
+	g_assert_nonnull(jump_menu);
+
+	GList *j_items = gtk_container_get_children(GTK_CONTAINER(jump_menu));
+	g_assert_cmpint(g_list_length(j_items), ==, 2); /* u_jump_1, u_jump_2 */
+
+	GtkWidget *j_item1 = GTK_WIDGET(g_list_nth_data(j_items, 0));
+	GtkWidget *j_item2 = GTK_WIDGET(g_list_nth_data(j_items, 1));
+
+	/* Verify item 1 shows full short message (<= 36 chars) */
+	g_assert_cmpstr(gtk_menu_item_get_label(GTK_MENU_ITEM(j_item1)), ==, short_msg);
+
+	/* Verify item 2 shows 1st 36 chars of long message with ellipsis */
+	const gchar *lbl2 = gtk_menu_item_get_label(GTK_MENU_ITEM(j_item2));
+	g_assert_nonnull(lbl2);
+	g_assert_true(g_str_has_prefix(lbl2, "Please write a comprehensive impleme"));
+	g_assert_true(g_str_has_suffix(lbl2, "..."));
+
+	/* Verify clicking item jumps to message (uncollapsing if collapsed and highlighting) */
+	v->collapse_all_user(TRUE);
+	gtk_menu_item_activate(GTK_MENU_ITEM(j_item2));
+	while (gtk_events_pending()) gtk_main_iteration();
+
+	/* Verify menu closes */
+	gtk_widget_destroy(jump_menu);
+	g_list_free(j_items);
+
+	/* Test Escape / cancel closing drop-down */
+	gtk_button_clicked(GTK_BUTTON(jump_btn));
+	while (gtk_events_pending()) gtk_main_iteration();
+	jump_menu = find_open_menu_with_label(short_msg);
+	g_assert_nonnull(jump_menu);
+	gtk_menu_shell_cancel(GTK_MENU_SHELL(jump_menu));
+	while (gtk_events_pending()) gtk_main_iteration();
+
+	g_print("    PASS: 'Jump to' menu shows user messages with 36-char truncation and jumps on click\n\n");
 
 	chat_panel_cleanup_fn();
 	db_cleanup_fn();

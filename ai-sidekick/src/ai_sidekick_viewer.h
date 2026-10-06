@@ -28,6 +28,13 @@ G_BEGIN_DECLS
 
 typedef struct _AiSidekickViewer AiSidekickViewer;
 
+typedef struct {
+	gchar *id_str;
+	gchar *text;
+} AiViewerUserMessage;
+
+void ai_sidekick_free_user_messages(GList *list);
+
 struct _AiSidekickViewer {
 	const gchar *name;
 
@@ -46,8 +53,14 @@ struct _AiSidekickViewer {
 	void (*apply_theme)(const gchar *theme_name);
 	void (*set_hide_thoughts)(gboolean hide);
 	void (*focus_message)(const gchar *id_str, gboolean uncollapse_thoughts);
+	GList *(*get_user_messages)(void);
 	void (*clear)(void);
 	void (*destroy)(void);
+
+	/* Bulk collapse / expand hooks */
+	void (*collapse_all_user)(gboolean collapse);
+	void (*collapse_all_ai)(gboolean collapse);
+	void (*collapse_all_thoughts)(gboolean collapse);
 };
 
 /* Core controller callbacks invoked by viewers */
