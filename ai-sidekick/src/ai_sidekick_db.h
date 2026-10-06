@@ -76,6 +76,17 @@ typedef AIConversationInfo AISessionInfo;
 
 typedef struct {
 	gint64 id;
+	gint64 user_id;
+	gchar *title;
+	gchar *first_user_message;
+	guint message_count;
+	gint64 created_at;
+	gint64 updated_at;
+	gint64 first_message_ts;
+} AIConversationSummary;
+
+typedef struct {
+	gint64 id;
 	gint64 conversation_id;
 	gint role;        /* AiRole: 0-system, 1-user, 2-assistant, 3-tool, 4-error */
 	gchar *content;
@@ -113,6 +124,10 @@ AIConversationInfo *db_conversation_get(gint64 conversation_id);
 GList *db_conversation_list(void);
 void db_free_conversation_info(AIConversationInfo *info);
 void db_free_conversation_list(GList *list);
+GList *db_conversation_list_summaries(void);
+void db_free_conversation_summary(AIConversationSummary *summary);
+void db_free_conversation_summary_list(GList *list);
+gchar *ai_sidekick_generate_title_from_text(const gchar *content, gsize max_len);
 gint64 db_get_active_conversation_id(void);
 void db_set_active_conversation_id(gint64 conversation_id);
 
@@ -141,6 +156,29 @@ void db_free_message_list(GList *list);
 /* Legacy message functions */
 gint64 db_message_add(gint64 session_id, const gchar *role, const gchar *content, gint ai_model_id);
 GList *db_message_list_by_session(gint64 session_id);
+
+/* Full-Text Search (FTS5) */
+typedef enum {
+	AI_SEARCH_TARGET_USER     = 1 << 0,
+	AI_SEARCH_TARGET_AI       = 1 << 1,
+	AI_SEARCH_TARGET_THOUGHTS = 1 << 2,
+	AI_SEARCH_TARGET_DEFAULT  = (1 << 0) | (1 << 1),
+	AI_SEARCH_TARGET_ALL      = (1 << 0) | (1 << 1) | (1 << 2)
+} AISearchTargetFlags;
+
+typedef struct {
+	gint64 conversation_id;
+	gint64 message_id;
+	gint role;
+	gchar *conversation_title;
+	gint64 timestamp;
+	gchar *snippet;     /* Escaped Pango markup with highlighted terms */
+	gboolean match_in_thoughts;
+} AISidekickSearchResult;
+
+void ai_sidekick_search_result_free(AISidekickSearchResult *res);
+void ai_sidekick_search_results_free(GList *list);
+GList *ai_sidekick_db_search_messages(const gchar *query, guint target_flags, gint limit);
 
 G_END_DECLS
 

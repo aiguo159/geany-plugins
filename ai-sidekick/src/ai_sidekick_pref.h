@@ -45,6 +45,14 @@ extern gchar *thought_font;
 extern gchar *math_font;
 extern gint model_dropdown_max_items;
 
+/* History panel configuration */
+extern gint history_pin_mode;       /* 0 = Modal, 1 = Side-by-Side, 2 = Top-Bottom, 3 = Float, 4 = Detached */
+extern gboolean history_is_open;    /* TRUE if history panel was open when saved */
+extern gint history_side_width;     /* default 280 */
+extern gint history_top_height;     /* default 200 */
+extern guint history_title_max_len; /* default 36 (un-exposed in UI) */
+extern gboolean history_search_options_visible; /* default TRUE */
+
 /* Configuration functions */
 void init_configuration(void);
 void save_config(void);

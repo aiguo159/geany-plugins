@@ -40,6 +40,12 @@ gchar *message_font = NULL;
 gchar *thought_font = NULL;
 gchar *math_font = NULL;
 gint model_dropdown_max_items = 25;
+gint history_pin_mode = 0;       /* 0 = Modal, 1 = Side-by-Side, 2 = Top-Bottom, 3 = Float, 4 = Detached */
+gboolean history_is_open = FALSE;
+gint history_side_width = 280;
+gint history_top_height = 200;
+guint history_title_max_len = 36;
+gboolean history_search_options_visible = TRUE;
 
 typedef struct {
 	GtkWidget *button;          /* GtkToggleButton */
@@ -1503,6 +1509,13 @@ void save_config(void)
 	else
 		g_key_file_remove_key(config, "fonts", "math_font", NULL);
 
+	g_key_file_set_integer(config, "history", "history_pin_mode", history_pin_mode);
+	g_key_file_set_boolean(config, "history", "history_is_open", history_is_open);
+	g_key_file_set_integer(config, "history", "history_side_width", history_side_width);
+	g_key_file_set_integer(config, "history", "history_top_height", history_top_height);
+	g_key_file_set_integer(config, "history", "history_title_max_len", history_title_max_len);
+	g_key_file_set_boolean(config, "history", "search_options_visible", history_search_options_visible);
+
 	gchar *dir = g_path_get_dirname(config_file);
 	g_mkdir_with_parents(dir, 0755);
 	g_free(dir);
@@ -1623,6 +1636,28 @@ void init_configuration(void)
 
 	g_free(math_font);
 	math_font = g_key_file_get_string(config, "fonts", "math_font", NULL);
+
+	history_pin_mode = g_key_file_get_integer(config, "history", "history_pin_mode", &error);
+	if (error) { history_pin_mode = 0; g_error_free(error); error = NULL; }
+	if (history_pin_mode < 0 || history_pin_mode > 4) history_pin_mode = 0;
+
+	history_is_open = g_key_file_get_boolean(config, "history", "history_is_open", &error);
+	if (error) { history_is_open = FALSE; g_error_free(error); error = NULL; }
+
+	history_side_width = g_key_file_get_integer(config, "history", "history_side_width", &error);
+	if (error) { history_side_width = 280; g_error_free(error); error = NULL; }
+	if (history_side_width < 120) history_side_width = 280;
+
+	history_top_height = g_key_file_get_integer(config, "history", "history_top_height", &error);
+	if (error) { history_top_height = 200; g_error_free(error); error = NULL; }
+	if (history_top_height < 100) history_top_height = 200;
+
+	history_title_max_len = g_key_file_get_integer(config, "history", "history_title_max_len", &error);
+	if (error) { history_title_max_len = 36; g_error_free(error); error = NULL; }
+	if (history_title_max_len < 10) history_title_max_len = 36;
+
+	history_search_options_visible = g_key_file_get_boolean(config, "history", "search_options_visible", &error);
+	if (error) { history_search_options_visible = TRUE; g_error_free(error); error = NULL; }
 
 	g_key_file_free(config);
 }

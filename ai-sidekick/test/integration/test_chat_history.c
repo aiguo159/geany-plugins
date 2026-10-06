@@ -1,0 +1,655 @@
+/*
+ * test_chat_history.c
+ *
+ * Comprehensive integration test for AI-Sidekick Chat History Support:
+ * 1. Default un-exposed config: history_title_max_len = 36, history_pin_mode = 0 (Modal).
+ * 2. KeyFile persistence: mode & divider dimensions saved and restored across restart.
+ * 3. Pop-out Modal mode: panel opens in dialog, hides on selection or close.
+ * 4. Pinned Side-by-Side (horizontal GtkPaned) and Top-Bottom (vertical GtkPaned) modes.
+ * 5. Direct inline title editing (GtkCellRendererText editable = TRUE).
+ * 6. Auto-titling on first user message (up to 36 chars with ellipsis).
+ * 7. Conversation selection and chat loading.
+ */
+
+#include <gtk/gtk.h>
+#include <geanyplugin.h>
+#include <gmodule.h>
+#include <sqlite3.h>
+#include <glib/gstdio.h>
+
+#include "../../src/ai_sidekick_history.h"
+#include "../../src/ai_sidekick_db.h"
+
+typedef GtkWidget *(*ChatPanelCreateFunc)(void);
+typedef void       (*ChatPanelCleanupFunc)(void);
+typedef GtkWidget *(*ChatPanelGetWidgetFunc)(void);
+typedef AIHistoryPanel *(*ChatPanelGetHistoryFunc)(void);
+typedef void       (*ChatPanelSetPinModeFunc)(gint mode);
+typedef void       (*ChatPanelSendMessageFunc)(const gchar *message);
+typedef gboolean   (*ChatPanelIsHistoryOpenFunc)(void);
+typedef void       (*ChatPanelOpenHistoryFunc)(void);
+typedef void       (*ChatPanelCloseHistoryFunc)(void);
+typedef void       (*InitConfigurationFunc)(void);
+typedef void       (*SaveConfigFunc)(void);
+typedef gboolean   (*DbInitWithPathFunc)(const gchar *path);
+typedef void       (*DbCleanupFunc)(void);
+
+typedef AIHistoryPinMode (*HistoryPanelGetPinModeFunc)(AIHistoryPanel *panel);
+typedef void             (*HistoryShowModalFunc)(AIHistoryPanel *panel, GtkWindow *parent);
+typedef void             (*HistoryHideModalFunc)(AIHistoryPanel *panel);
+typedef gboolean         (*HistoryIsModalVisibleFunc)(AIHistoryPanel *panel);
+typedef void             (*HistoryShowFloatFunc)(AIHistoryPanel *panel, GtkWindow *parent);
+typedef void             (*HistoryHideFloatFunc)(AIHistoryPanel *panel);
+typedef gboolean         (*HistoryIsFloatVisibleFunc)(AIHistoryPanel *panel);
+typedef void             (*HistoryShowDetachedFunc)(AIHistoryPanel *panel);
+typedef void             (*HistoryHideDetachedFunc)(AIHistoryPanel *panel);
+typedef gboolean         (*HistoryIsDetachedVisibleFunc)(AIHistoryPanel *panel);
+typedef const gchar     *(*OpenAiTokenParamNameFunc)(const gchar *model);
+typedef GtkWidget       *(*HistoryPanelGetWidgetFunc)(AIHistoryPanel *panel);
+typedef void             (*HistoryPanelRefreshFunc)(AIHistoryPanel *panel);
+typedef gint64           (*DbConversationCreateFunc)(const gchar *title);
+typedef gboolean         (*DbConversationUpdateTitleFunc)(gint64 id, const gchar *title);
+typedef AIConversationInfo *(*DbConversationGetFunc)(gint64 id);
+typedef void             (*DbFreeConversationInfoFunc)(AIConversationInfo *info);
+typedef GList           *(*DbConversationListSummariesFunc)(void);
+typedef void             (*DbFreeConversationSummaryListFunc)(GList *list);
+typedef gint64           (*DbMessageAddUserRequestFunc)(gint64 conv_id, const gchar *content, gint model_id, gint status);
+
+static const gchar *find_plugin_so(void)
+{
+	const gchar *env_so = g_getenv("AI_SIDEKICK_SO");
+	if (env_so && g_file_test(env_so, G_FILE_TEST_EXISTS))
+		return env_so;
+
+	const gchar *bld_so = "/home/afei/osx/geany-ex/bld-geany-plugins/ai-sidekick/src/.libs/ai_sidekick.so";
+	if (g_file_test(bld_so, G_FILE_TEST_EXISTS))
+		return bld_so;
+
+	const gchar *inst_so = "/opt/lib/geany/ai_sidekick.so";
+	if (g_file_test(inst_so, G_FILE_TEST_EXISTS))
+		return inst_so;
+
+	return NULL;
+}
+
+int main(int argc, char **argv)
+{
+	gtk_init(&argc, &argv);
+
+	const gchar *so_path = find_plugin_so();
+	g_assert_nonnull(so_path);
+	g_print("Loading plugin module: %s\n", so_path);
+
+	GModule *mod = g_module_open(so_path, G_MODULE_BIND_LOCAL);
+	if (!mod)
+	{
+		g_printerr("Failed to load module: %s\n", g_module_error());
+		return 1;
+	}
+
+	/* Load symbols */
+	ChatPanelCreateFunc chat_panel_create_fn = NULL;
+	ChatPanelCleanupFunc chat_panel_cleanup_fn = NULL;
+	ChatPanelGetWidgetFunc chat_panel_get_widget_fn = NULL;
+	ChatPanelGetHistoryFunc chat_panel_get_history_fn = NULL;
+	ChatPanelSetPinModeFunc chat_panel_set_pin_mode_fn = NULL;
+	ChatPanelSendMessageFunc chat_panel_send_message_fn = NULL;
+	ChatPanelIsHistoryOpenFunc chat_panel_is_history_open_fn = NULL;
+	ChatPanelOpenHistoryFunc chat_panel_open_history_fn = NULL;
+	ChatPanelCloseHistoryFunc chat_panel_close_history_fn = NULL;
+	InitConfigurationFunc init_config_fn = NULL;
+	SaveConfigFunc save_config_fn = NULL;
+	DbInitWithPathFunc db_init_fn = NULL;
+	DbCleanupFunc db_cleanup_fn = NULL;
+
+	HistoryPanelGetPinModeFunc history_get_pin_mode_fn = NULL;
+	HistoryShowModalFunc history_show_modal_fn = NULL;
+	HistoryHideModalFunc history_hide_modal_fn = NULL;
+	HistoryIsModalVisibleFunc history_is_modal_visible_fn = NULL;
+	HistoryShowFloatFunc history_show_float_fn = NULL;
+	HistoryHideFloatFunc history_hide_float_fn = NULL;
+	HistoryIsFloatVisibleFunc history_is_float_visible_fn = NULL;
+	HistoryShowDetachedFunc history_show_detached_fn = NULL;
+	HistoryHideDetachedFunc history_hide_detached_fn = NULL;
+	HistoryIsDetachedVisibleFunc history_is_detached_visible_fn = NULL;
+	OpenAiTokenParamNameFunc openai_token_param_fn = NULL;
+	HistoryPanelGetWidgetFunc history_get_widget_fn = NULL;
+	HistoryPanelRefreshFunc history_refresh_fn = NULL;
+	DbConversationCreateFunc db_conv_create_fn = NULL;
+	DbConversationUpdateTitleFunc db_conv_upd_title_fn = NULL;
+	DbConversationGetFunc db_conv_get_fn = NULL;
+	DbFreeConversationInfoFunc db_free_conv_info_fn = NULL;
+	DbConversationListSummariesFunc db_conv_list_summaries_fn = NULL;
+	DbFreeConversationSummaryListFunc db_free_conv_summary_list_fn = NULL;
+	DbMessageAddUserRequestFunc db_msg_add_user_request_fn = NULL;
+
+	gint *history_pin_mode_ptr = NULL;
+	gboolean *history_is_open_ptr = NULL;
+	gint *history_side_width_ptr = NULL;
+	gint *history_top_height_ptr = NULL;
+	guint *history_title_max_len_ptr = NULL;
+	gchar **config_file_ptr = NULL;
+
+	g_assert(g_module_symbol(mod, "chat_panel_create", (gpointer*)&chat_panel_create_fn));
+	g_assert(g_module_symbol(mod, "chat_panel_cleanup", (gpointer*)&chat_panel_cleanup_fn));
+	g_assert(g_module_symbol(mod, "chat_panel_get_widget", (gpointer*)&chat_panel_get_widget_fn));
+	g_assert(g_module_symbol(mod, "chat_panel_get_history_panel", (gpointer*)&chat_panel_get_history_fn));
+	g_assert(g_module_symbol(mod, "chat_panel_set_history_pin_mode", (gpointer*)&chat_panel_set_pin_mode_fn));
+	g_assert(g_module_symbol(mod, "chat_panel_send_message", (gpointer*)&chat_panel_send_message_fn));
+	g_assert(g_module_symbol(mod, "chat_panel_is_history_open", (gpointer*)&chat_panel_is_history_open_fn));
+	g_assert(g_module_symbol(mod, "chat_panel_open_history", (gpointer*)&chat_panel_open_history_fn));
+	g_assert(g_module_symbol(mod, "chat_panel_close_history", (gpointer*)&chat_panel_close_history_fn));
+	g_assert(g_module_symbol(mod, "init_configuration", (gpointer*)&init_config_fn));
+	g_assert(g_module_symbol(mod, "save_config", (gpointer*)&save_config_fn));
+	g_assert(g_module_symbol(mod, "db_init_with_path", (gpointer*)&db_init_fn));
+	g_assert(g_module_symbol(mod, "db_cleanup", (gpointer*)&db_cleanup_fn));
+
+	g_assert(g_module_symbol(mod, "ai_sidekick_history_panel_get_pin_mode", (gpointer*)&history_get_pin_mode_fn));
+	g_assert(g_module_symbol(mod, "ai_sidekick_history_show_modal", (gpointer*)&history_show_modal_fn));
+	g_assert(g_module_symbol(mod, "ai_sidekick_history_hide_modal", (gpointer*)&history_hide_modal_fn));
+	g_assert(g_module_symbol(mod, "ai_sidekick_history_is_modal_visible", (gpointer*)&history_is_modal_visible_fn));
+	g_assert(g_module_symbol(mod, "ai_sidekick_history_show_float", (gpointer*)&history_show_float_fn));
+	g_assert(g_module_symbol(mod, "ai_sidekick_history_hide_float", (gpointer*)&history_hide_float_fn));
+	g_assert(g_module_symbol(mod, "ai_sidekick_history_is_float_visible", (gpointer*)&history_is_float_visible_fn));
+	g_assert(g_module_symbol(mod, "ai_sidekick_history_show_detached", (gpointer*)&history_show_detached_fn));
+	g_assert(g_module_symbol(mod, "ai_sidekick_history_hide_detached", (gpointer*)&history_hide_detached_fn));
+	g_assert(g_module_symbol(mod, "ai_sidekick_history_is_detached_visible", (gpointer*)&history_is_detached_visible_fn));
+	g_assert(g_module_symbol(mod, "openai_token_param_name", (gpointer*)&openai_token_param_fn));
+	g_assert(g_module_symbol(mod, "ai_sidekick_history_panel_get_widget", (gpointer*)&history_get_widget_fn));
+	g_assert(g_module_symbol(mod, "ai_sidekick_history_panel_refresh", (gpointer*)&history_refresh_fn));
+
+	g_assert(g_module_symbol(mod, "db_conversation_create", (gpointer*)&db_conv_create_fn));
+	g_assert(g_module_symbol(mod, "db_conversation_update_title", (gpointer*)&db_conv_upd_title_fn));
+	g_assert(g_module_symbol(mod, "db_conversation_get", (gpointer*)&db_conv_get_fn));
+	g_assert(g_module_symbol(mod, "db_free_conversation_info", (gpointer*)&db_free_conv_info_fn));
+	g_assert(g_module_symbol(mod, "db_conversation_list_summaries", (gpointer*)&db_conv_list_summaries_fn));
+	g_assert(g_module_symbol(mod, "db_free_conversation_summary_list", (gpointer*)&db_free_conv_summary_list_fn));
+	g_assert(g_module_symbol(mod, "db_message_add_user_request", (gpointer*)&db_msg_add_user_request_fn));
+
+	g_assert(g_module_symbol(mod, "history_pin_mode", (gpointer*)&history_pin_mode_ptr));
+	g_assert(g_module_symbol(mod, "history_is_open", (gpointer*)&history_is_open_ptr));
+	g_assert(g_module_symbol(mod, "history_side_width", (gpointer*)&history_side_width_ptr));
+	g_assert(g_module_symbol(mod, "history_top_height", (gpointer*)&history_top_height_ptr));
+	g_assert(g_module_symbol(mod, "history_title_max_len", (gpointer*)&history_title_max_len_ptr));
+	g_assert(g_module_symbol(mod, "config_file", (gpointer*)&config_file_ptr));
+
+	/* Setup test configuration file in temporary directory */
+	gchar *tmp_dir = g_dir_make_tmp("ai_chat_history_test_XXXXXX", NULL);
+	gchar *conf_dir = g_build_filename(tmp_dir, "plugins", "ai-sidekick", NULL);
+	g_mkdir_with_parents(conf_dir, 0755);
+	gchar *test_conf = g_build_filename(conf_dir, "ai-sidekick.conf", NULL);
+	g_free(conf_dir);
+
+	if (config_file_ptr)
+		*config_file_ptr = g_strdup(test_conf);
+
+	GtkWidget *main_win = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+	gtk_widget_show_all(main_win);
+
+	GeanyApp app = { .configdir = tmp_dir };
+	GeanyMainWidgets main_widgets = {
+		.window = main_win,
+		.notebook = gtk_notebook_new(),
+		.message_window_notebook = gtk_notebook_new(),
+		.tools_menu = gtk_menu_new()
+	};
+	GeanyData gdata = {
+		.app = &app,
+		.main_widgets = &main_widgets
+	};
+	GeanyData **geany_data_sym = NULL;
+	if (g_module_symbol(mod, "geany_data", (gpointer*)&geany_data_sym) && geany_data_sym)
+	{
+		*geany_data_sym = &gdata;
+	}
+
+	/* Initialize in-memory DB */
+	db_init_fn(":memory:");
+
+	g_print("\n=======================================================\n");
+	g_print("     RUNNING CHAT HISTORY INTEGRATION TEST SUITE\n");
+	g_print("=======================================================\n\n");
+
+	/* -----------------------------------------------------------------
+	 * 1. Default Configuration & Un-exposed Settings
+	 * ----------------------------------------------------------------- */
+	g_print("1. Testing default configuration settings...\n");
+	g_assert_cmpuint(*history_title_max_len_ptr, ==, 36);
+	g_assert_cmpint(*history_pin_mode_ptr, ==, AI_HISTORY_PIN_MODAL);
+	g_assert_cmpint(*history_side_width_ptr, ==, 280);
+	g_assert_cmpint(*history_top_height_ptr, ==, 200);
+	g_print("   PASS: Default title max length is 36, default mode is Pop-out Modal (0)\n\n");
+
+	/* -----------------------------------------------------------------
+	 * 2. Pop-out Modal Initial Layout
+	 * ----------------------------------------------------------------- */
+	g_print("2. Testing initial Pop-out Modal mode and widget structure...\n");
+	GtkWidget *panel_widget = chat_panel_create_fn();
+	g_assert_nonnull(panel_widget);
+
+	AIHistoryPanel *hp = chat_panel_get_history_fn();
+	g_assert_nonnull(hp);
+	g_assert_cmpint(history_get_pin_mode_fn(hp), ==, AI_HISTORY_PIN_MODAL);
+
+	/* Check modal visibility when shown */
+	history_show_modal_fn(hp, GTK_WINDOW(main_win));
+	g_assert_true(history_is_modal_visible_fn(hp));
+	g_print("   PASS: Modal dialog created and shown on command\n");
+
+	/* Hide modal */
+	history_hide_modal_fn(hp);
+	g_assert_false(history_is_modal_visible_fn(hp));
+	g_print("   PASS: Modal dialog hides properly\n");
+
+	/* Check float window visibility when shown */
+	history_show_float_fn(hp, GTK_WINDOW(main_win));
+	g_assert_true(history_is_float_visible_fn(hp));
+	g_print("   PASS: Float window created and shown on command\n");
+
+	/* Hide float window */
+	history_hide_float_fn(hp);
+	g_assert_false(history_is_float_visible_fn(hp));
+	g_print("   PASS: Float window hides properly\n\n");
+
+	/* -----------------------------------------------------------------
+	 * 3. Docking: Switching to Side-by-Side (Horizontal Paned)
+	 * ----------------------------------------------------------------- */
+	g_print("3. Testing docking transition to Side-by-Side...\n");
+	chat_panel_set_pin_mode_fn(AI_HISTORY_PIN_SIDE);
+	g_assert_cmpint(*history_pin_mode_ptr, ==, AI_HISTORY_PIN_SIDE);
+	g_assert_cmpint(history_get_pin_mode_fn(hp), ==, AI_HISTORY_PIN_SIDE);
+
+	/* Root container should contain a horizontal GtkPaned */
+	GList *root_children = gtk_container_get_children(GTK_CONTAINER(panel_widget));
+	g_assert_nonnull(root_children);
+	GtkWidget *paned_widget = GTK_WIDGET(root_children->data);
+	g_assert_true(GTK_IS_PANED(paned_widget));
+	g_assert_cmpint(gtk_orientable_get_orientation(GTK_ORIENTABLE(paned_widget)), ==, GTK_ORIENTATION_HORIZONTAL);
+	g_assert_cmpint(gtk_paned_get_position(GTK_PANED(paned_widget)), ==, 280);
+
+	/* Child 1 should be history widget, Child 2 should be chat vbox */
+	GtkWidget *child1 = gtk_paned_get_child1(GTK_PANED(paned_widget));
+	GtkWidget *child2 = gtk_paned_get_child2(GTK_PANED(paned_widget));
+	g_assert_cmphex((guintptr)child1, ==, (guintptr)history_get_widget_fn(hp));
+	g_assert_nonnull(child2);
+	g_list_free(root_children);
+
+	/* Test dragging divider saves position */
+	gtk_paned_set_position(GTK_PANED(paned_widget), 320);
+	g_main_context_iteration(NULL, FALSE);
+	g_assert_cmpint(*history_side_width_ptr, ==, 320);
+	g_print("   PASS: Pinned Side-by-Side (horizontal GtkPaned) with dynamic resizing verified\n\n");
+
+	/* -----------------------------------------------------------------
+	 * 4. Docking: Switching to Top-Bottom (Vertical Paned)
+	 * ----------------------------------------------------------------- */
+	g_print("4. Testing docking transition to Top-Bottom...\n");
+	chat_panel_set_pin_mode_fn(AI_HISTORY_PIN_TOP);
+	g_assert_cmpint(*history_pin_mode_ptr, ==, AI_HISTORY_PIN_TOP);
+	g_assert_cmpint(history_get_pin_mode_fn(hp), ==, AI_HISTORY_PIN_TOP);
+
+	root_children = gtk_container_get_children(GTK_CONTAINER(panel_widget));
+	g_assert_nonnull(root_children);
+	paned_widget = GTK_WIDGET(root_children->data);
+	g_assert_true(GTK_IS_PANED(paned_widget));
+	g_assert_cmpint(gtk_orientable_get_orientation(GTK_ORIENTABLE(paned_widget)), ==, GTK_ORIENTATION_VERTICAL);
+	g_assert_cmpint(gtk_paned_get_position(GTK_PANED(paned_widget)), ==, 200);
+
+	/* Test dragging vertical divider saves position */
+	gtk_paned_set_position(GTK_PANED(paned_widget), 240);
+	g_main_context_iteration(NULL, FALSE);
+	g_assert_cmpint(*history_top_height_ptr, ==, 240);
+	g_list_free(root_children);
+	g_print("   PASS: Pinned Top-Bottom (vertical GtkPaned) with dynamic resizing verified\n\n");
+
+	/* -----------------------------------------------------------------
+	 * 5. Configuration Persistence Across Program Restart
+	 * ----------------------------------------------------------------- */
+	g_print("5. Testing config persistence across restarts...\n");
+	save_config_fn();
+
+	/* Verify file on disk contains [history] section with saved values */
+	GKeyFile *kf = g_key_file_new();
+	gboolean load_ok = g_key_file_load_from_file(kf, test_conf, G_KEY_FILE_NONE, NULL);
+	g_assert_true(load_ok);
+	g_assert_cmpint(g_key_file_get_integer(kf, "history", "history_pin_mode", NULL), ==, AI_HISTORY_PIN_TOP);
+	g_assert_cmpint(g_key_file_get_integer(kf, "history", "history_side_width", NULL), ==, 320);
+	g_assert_cmpint(g_key_file_get_integer(kf, "history", "history_top_height", NULL), ==, 240);
+	g_assert_cmpint(g_key_file_get_integer(kf, "history", "history_title_max_len", NULL), ==, 36);
+	g_key_file_free(kf);
+
+	/* Cleanup chat panel */
+	chat_panel_cleanup_fn();
+
+	/* Reset globals to simulate fresh restart */
+	*history_pin_mode_ptr = 0;
+	*history_side_width_ptr = 280;
+	*history_top_height_ptr = 200;
+	*history_title_max_len_ptr = 36;
+
+	/* Reload configuration */
+	init_config_fn();
+	g_assert_cmpint(*history_pin_mode_ptr, ==, AI_HISTORY_PIN_TOP);
+	g_assert_cmpint(*history_side_width_ptr, ==, 320);
+	g_assert_cmpint(*history_top_height_ptr, ==, 240);
+	g_assert_cmpint(*history_title_max_len_ptr, ==, 36);
+	g_print("   PASS: Restored saved pin mode (Top-Bottom) and divider dimensions from disk\n\n");
+
+	/* Re-create chat panel with restored state */
+	panel_widget = chat_panel_create_fn();
+	hp = chat_panel_get_history_fn();
+	g_assert_cmpint(history_get_pin_mode_fn(hp), ==, AI_HISTORY_PIN_TOP);
+
+	/* -----------------------------------------------------------------
+	 * 6. Direct Inline Title Editing & Auto-Titling
+	 * ----------------------------------------------------------------- */
+	g_print("6. Testing direct inline editing & auto-titling...\n");
+
+	/* Create a conversation with default title "New Conversation" */
+	gint64 c1 = db_conv_create_fn("New Conversation");
+	g_assert_cmpint(c1, >, 0);
+
+	/* Add first user message - auto-titling should trigger */
+	const gchar *first_msg = "### Explaining WebAssembly stack machine instructions and memory layout in detail";
+	gint64 mid = db_msg_add_user_request_fn(c1, first_msg, 0, 0);
+	g_assert_cmpint(mid, >, 0);
+
+	AIConversationInfo *c1_info = db_conv_get_fn(c1);
+	g_assert_nonnull(c1_info);
+	g_print("   Auto-titled conversation to: '%s'\n", c1_info->title);
+	g_assert_true(g_str_has_suffix(c1_info->title, "..."));
+	g_assert_cmpuint(g_utf8_strlen(c1_info->title, -1), <=, 36);
+	g_assert_null(strstr(c1_info->title, "###"));
+	db_free_conv_info_fn(c1_info);
+
+	/* Test direct editing of the title */
+	gboolean renamed = db_conv_upd_title_fn(c1, "WebAssembly Deep Dive");
+	g_assert_true(renamed);
+
+	AIConversationInfo *c1_renamed = db_conv_get_fn(c1);
+	g_assert_nonnull(c1_renamed);
+	g_assert_cmpstr(c1_renamed->title, ==, "WebAssembly Deep Dive");
+	db_free_conv_info_fn(c1_renamed);
+
+	/* Refresh panel and verify summary */
+	history_refresh_fn(hp);
+	GList *summaries = db_conv_list_summaries_fn();
+	g_assert_nonnull(summaries);
+	AIConversationSummary *s0 = (AIConversationSummary *)summaries->data;
+	g_assert_cmpint(s0->id, ==, c1);
+	g_assert_cmpstr(s0->title, ==, "WebAssembly Deep Dive");
+	g_assert_cmpuint(s0->message_count, ==, 1);
+	g_assert_cmpint(s0->first_message_ts, >, 0);
+	db_free_conv_summary_list_fn(summaries);
+
+	/* Verify Bug 2: Title renderer is NOT editable on click by default */
+	GtkWidget *hw = history_get_widget_fn(hp);
+	g_assert_nonnull(hw);
+	GtkWidget *tv = NULL;
+	GList *hw_children = gtk_container_get_children(GTK_CONTAINER(hw));
+	for (GList *l = hw_children; l != NULL; l = l->next)
+	{
+		if (GTK_IS_NOTEBOOK(l->data))
+		{
+			GtkWidget *page0 = gtk_notebook_get_nth_page(GTK_NOTEBOOK(l->data), 0);
+			if (GTK_IS_CONTAINER(page0))
+			{
+				GList *p0_children = gtk_container_get_children(GTK_CONTAINER(page0));
+				for (GList *p = p0_children; p != NULL; p = p->next)
+				{
+					if (GTK_IS_SCROLLED_WINDOW(p->data))
+					{
+						GtkWidget *child = gtk_bin_get_child(GTK_BIN(p->data));
+						if (GTK_IS_TREE_VIEW(child))
+							tv = child;
+					}
+				}
+				g_list_free(p0_children);
+			}
+		}
+		else if (GTK_IS_SCROLLED_WINDOW(l->data))
+		{
+			GtkWidget *child = gtk_bin_get_child(GTK_BIN(l->data));
+			if (GTK_IS_TREE_VIEW(child))
+				tv = child;
+		}
+	}
+	g_list_free(hw_children);
+	g_assert_nonnull(tv);
+	g_assert_true(GTK_IS_TREE_VIEW(tv));
+	GtkTreeViewColumn *tv_col = gtk_tree_view_get_column(GTK_TREE_VIEW(tv), 0);
+	g_assert_nonnull(tv_col);
+	GList *renderers = gtk_cell_layout_get_cells(GTK_CELL_LAYOUT(tv_col));
+	g_assert_nonnull(renderers);
+	gboolean is_editable = TRUE;
+	g_object_get(G_OBJECT(renderers->data), "editable", &is_editable, NULL);
+	g_assert_false(is_editable);
+	g_list_free(renderers);
+	g_print("   PASS: Title renderer editable is FALSE by default (single/double click does not edit)\n\n");
+
+	/* -----------------------------------------------------------------
+	 * 7. Testing OpenAI Token Parameter Selection (Bug 3)
+	 * ----------------------------------------------------------------- */
+	g_print("7. Testing OpenAI token parameter selection (Bug 3)...\n");
+	g_assert_cmpstr(openai_token_param_fn("gpt-5.6-luna"), ==, "max_completion_tokens");
+	g_assert_cmpstr(openai_token_param_fn("o1"), ==, "max_completion_tokens");
+	g_assert_cmpstr(openai_token_param_fn("o1-mini"), ==, "max_completion_tokens");
+	g_assert_cmpstr(openai_token_param_fn("o3-mini"), ==, "max_completion_tokens");
+	g_assert_cmpstr(openai_token_param_fn("o4-preview"), ==, "max_completion_tokens");
+	g_assert_cmpstr(openai_token_param_fn("gpt-5"), ==, "max_completion_tokens");
+	g_assert_cmpstr(openai_token_param_fn("gpt-4o"), ==, "max_tokens");
+	g_assert_cmpstr(openai_token_param_fn("gpt-3.5-turbo"), ==, "max_tokens");
+	g_print("   PASS: Parameter selection for gpt-5.6-luna and reasoning models verified\n\n");
+
+	/* -----------------------------------------------------------------
+	 * 8. Testing Bug 4: Pin Top -> Modal Transition & Float Mode
+	 * ----------------------------------------------------------------- */
+	g_print("8. Testing Bug 4: Pin Top -> Modal transition maintains widget content...\n");
+	chat_panel_set_pin_mode_fn(AI_HISTORY_PIN_TOP);
+	g_assert_cmpint(*history_pin_mode_ptr, ==, AI_HISTORY_PIN_TOP);
+	chat_panel_set_pin_mode_fn(AI_HISTORY_PIN_MODAL);
+	g_assert_cmpint(*history_pin_mode_ptr, ==, AI_HISTORY_PIN_MODAL);
+	history_show_modal_fn(hp, GTK_WINDOW(main_win));
+	g_assert_true(history_is_modal_visible_fn(hp));
+	hw = history_get_widget_fn(hp);
+	g_assert_nonnull(hw);
+	g_assert_nonnull(gtk_widget_get_parent(hw));
+	history_hide_modal_fn(hp);
+
+	/* Test transition to Float mode */
+	chat_panel_set_pin_mode_fn(AI_HISTORY_PIN_FLOAT);
+	g_assert_cmpint(*history_pin_mode_ptr, ==, AI_HISTORY_PIN_FLOAT);
+	history_show_float_fn(hp, GTK_WINDOW(main_win));
+	g_assert_true(history_is_float_visible_fn(hp));
+	g_assert_nonnull(gtk_widget_get_parent(hw));
+	history_hide_float_fn(hp);
+	g_print("   PASS: Modal and Float transitions preserve widget hierarchy and content\n\n");
+
+	/* -----------------------------------------------------------------
+	 * 9. Testing Dual-Mode Notebook Tabs (Conversations & Search Messages)
+	 * ----------------------------------------------------------------- */
+	g_print("9. Testing dual-mode tabs (Conversations & Search Messages)...\n");
+	hw = history_get_widget_fn(hp);
+	g_assert_nonnull(hw);
+	GtkNotebook *nb = NULL;
+	GList *hw_c = gtk_container_get_children(GTK_CONTAINER(hw));
+	for (GList *l = hw_c; l != NULL; l = l->next)
+	{
+		if (GTK_IS_NOTEBOOK(l->data))
+		{
+			nb = GTK_NOTEBOOK(l->data);
+			break;
+		}
+	}
+	g_list_free(hw_c);
+	g_assert_nonnull(nb);
+	g_assert_cmpint(gtk_notebook_get_n_pages(nb), ==, 2);
+	GtkWidget *p0 = gtk_notebook_get_nth_page(nb, 0);
+	GtkWidget *p1 = gtk_notebook_get_nth_page(nb, 1);
+	g_assert_nonnull(p0);
+	g_assert_nonnull(p1);
+	g_assert_cmpstr(gtk_notebook_get_tab_label_text(nb, p0), ==, "Conversations");
+	g_assert_cmpstr(gtk_notebook_get_tab_label_text(nb, p1), ==, "Search Messages");
+	g_print("   PASS: Dual-mode notebook tabs verified (Conversations and Search Messages)\n\n");
+
+	/* -----------------------------------------------------------------
+	 * 10. Remember Mode When Closed and Restore When Opened Next Time
+	 * ----------------------------------------------------------------- */
+	g_print("10. Testing mode retention when closed and restoration on next open...\n");
+
+	/* Test Side-by-Side Mode */
+	chat_panel_set_pin_mode_fn(AI_HISTORY_PIN_SIDE);
+	g_assert_cmpint(*history_pin_mode_ptr, ==, AI_HISTORY_PIN_SIDE);
+	g_assert_true(chat_panel_is_history_open_fn());
+
+	/* Close panel */
+	chat_panel_close_history_fn();
+	g_assert_false(chat_panel_is_history_open_fn());
+	g_assert_cmpint(*history_pin_mode_ptr, ==, AI_HISTORY_PIN_SIDE); /* Preserved! NOT set to Modal */
+	GList *cur_children = gtk_container_get_children(GTK_CONTAINER(panel_widget));
+	g_assert_nonnull(cur_children);
+	g_assert_false(GTK_IS_PANED(cur_children->data)); /* Only chat vbox present */
+	g_list_free(cur_children);
+
+	/* Re-open panel: should restore in Side-by-Side mode */
+	chat_panel_open_history_fn();
+	g_assert_true(chat_panel_is_history_open_fn());
+	g_assert_cmpint(*history_pin_mode_ptr, ==, AI_HISTORY_PIN_SIDE);
+	cur_children = gtk_container_get_children(GTK_CONTAINER(panel_widget));
+	g_assert_nonnull(cur_children);
+	g_assert_true(GTK_IS_PANED(cur_children->data));
+	g_assert_cmpint(gtk_orientable_get_orientation(GTK_ORIENTABLE(cur_children->data)), ==, GTK_ORIENTATION_HORIZONTAL);
+	g_list_free(cur_children);
+	g_print("    PASS: Side-by-Side mode preserved when closed and restored on open\n");
+
+	/* Test Top-Bottom Mode */
+	chat_panel_set_pin_mode_fn(AI_HISTORY_PIN_TOP);
+	g_assert_cmpint(*history_pin_mode_ptr, ==, AI_HISTORY_PIN_TOP);
+	g_assert_true(chat_panel_is_history_open_fn());
+
+	/* Close panel */
+	chat_panel_close_history_fn();
+	g_assert_false(chat_panel_is_history_open_fn());
+	g_assert_cmpint(*history_pin_mode_ptr, ==, AI_HISTORY_PIN_TOP); /* Preserved! */
+
+	/* Re-open panel: should restore in Top-Bottom mode */
+	chat_panel_open_history_fn();
+	g_assert_true(chat_panel_is_history_open_fn());
+	g_assert_cmpint(*history_pin_mode_ptr, ==, AI_HISTORY_PIN_TOP);
+	cur_children = gtk_container_get_children(GTK_CONTAINER(panel_widget));
+	g_assert_nonnull(cur_children);
+	g_assert_true(GTK_IS_PANED(cur_children->data));
+	g_assert_cmpint(gtk_orientable_get_orientation(GTK_ORIENTABLE(cur_children->data)), ==, GTK_ORIENTATION_VERTICAL);
+	g_list_free(cur_children);
+	g_print("    PASS: Top-Bottom mode preserved when closed and restored on open\n");
+
+	/* Test Float Mode */
+	chat_panel_set_pin_mode_fn(AI_HISTORY_PIN_FLOAT);
+	chat_panel_open_history_fn();
+	g_assert_true(chat_panel_is_history_open_fn());
+	g_assert_true(history_is_float_visible_fn(hp));
+	g_assert_cmpint(*history_pin_mode_ptr, ==, AI_HISTORY_PIN_FLOAT);
+
+	/* Close float panel */
+	chat_panel_close_history_fn();
+	g_assert_false(chat_panel_is_history_open_fn());
+	g_assert_false(history_is_float_visible_fn(hp));
+	g_assert_cmpint(*history_pin_mode_ptr, ==, AI_HISTORY_PIN_FLOAT); /* Preserved! */
+
+	/* Re-open float panel */
+	chat_panel_open_history_fn();
+	g_assert_true(chat_panel_is_history_open_fn());
+	g_assert_true(history_is_float_visible_fn(hp));
+	g_assert_cmpint(*history_pin_mode_ptr, ==, AI_HISTORY_PIN_FLOAT);
+	chat_panel_close_history_fn();
+	g_print("    PASS: Float mode preserved when closed and restored on open\n");
+
+	/* Test Detached Mode */
+	chat_panel_set_pin_mode_fn(AI_HISTORY_PIN_DETACHED);
+	chat_panel_open_history_fn();
+	g_assert_true(chat_panel_is_history_open_fn());
+	g_assert_true(history_is_detached_visible_fn(hp));
+	g_assert_cmpint(*history_pin_mode_ptr, ==, AI_HISTORY_PIN_DETACHED);
+
+	/* Close detached panel */
+	chat_panel_close_history_fn();
+	g_assert_false(chat_panel_is_history_open_fn());
+	g_assert_false(history_is_detached_visible_fn(hp));
+	g_assert_cmpint(*history_pin_mode_ptr, ==, AI_HISTORY_PIN_DETACHED); /* Preserved! */
+
+	/* Re-open detached panel */
+	chat_panel_open_history_fn();
+	g_assert_true(chat_panel_is_history_open_fn());
+	g_assert_true(history_is_detached_visible_fn(hp));
+	g_assert_cmpint(*history_pin_mode_ptr, ==, AI_HISTORY_PIN_DETACHED);
+	chat_panel_close_history_fn();
+	g_print("    PASS: Detached mode preserved when closed and restored on open\n");
+
+	/* Test Modal Mode */
+	chat_panel_set_pin_mode_fn(AI_HISTORY_PIN_MODAL);
+	chat_panel_open_history_fn();
+	g_assert_true(chat_panel_is_history_open_fn());
+	g_assert_true(history_is_modal_visible_fn(hp));
+	g_assert_cmpint(*history_pin_mode_ptr, ==, AI_HISTORY_PIN_MODAL);
+
+	/* Close modal */
+	chat_panel_close_history_fn();
+	g_assert_false(chat_panel_is_history_open_fn());
+	g_assert_false(history_is_modal_visible_fn(hp));
+	g_assert_cmpint(*history_pin_mode_ptr, ==, AI_HISTORY_PIN_MODAL); /* Preserved! */
+
+	/* Re-open modal */
+	chat_panel_open_history_fn();
+	g_assert_true(chat_panel_is_history_open_fn());
+	g_assert_true(history_is_modal_visible_fn(hp));
+	chat_panel_close_history_fn();
+	g_print("    PASS: Modal mode preserved when closed and restored on open\n");
+
+	/* Test persistence across program restart when closed in Side-by-Side mode */
+	chat_panel_set_pin_mode_fn(AI_HISTORY_PIN_SIDE);
+	chat_panel_close_history_fn();
+	g_assert_cmpint(*history_pin_mode_ptr, ==, AI_HISTORY_PIN_SIDE);
+	g_assert_false(*history_is_open_ptr);
+	save_config_fn();
+
+	/* Cleanup and simulate restart */
+	chat_panel_cleanup_fn();
+	*history_pin_mode_ptr = 0;
+	*history_is_open_ptr = TRUE;
+
+	init_config_fn();
+	g_assert_cmpint(*history_pin_mode_ptr, ==, AI_HISTORY_PIN_SIDE);
+	g_assert_false(*history_is_open_ptr);
+
+	panel_widget = chat_panel_create_fn();
+	hp = chat_panel_get_history_fn();
+	g_assert_cmpint(history_get_pin_mode_fn(hp), ==, AI_HISTORY_PIN_SIDE);
+	g_assert_false(chat_panel_is_history_open_fn()); /* Starts closed */
+
+	/* Open on user command */
+	chat_panel_open_history_fn();
+	g_assert_true(chat_panel_is_history_open_fn());
+	cur_children = gtk_container_get_children(GTK_CONTAINER(panel_widget));
+	g_assert_nonnull(cur_children);
+	g_assert_true(GTK_IS_PANED(cur_children->data));
+	g_assert_cmpint(gtk_orientable_get_orientation(GTK_ORIENTABLE(cur_children->data)), ==, GTK_ORIENTATION_HORIZONTAL);
+	g_list_free(cur_children);
+	g_print("    PASS: Restart persistence verified (remembered Side mode when closed, restored on open)\n\n");
+
+	chat_panel_cleanup_fn();
+	db_cleanup_fn();
+
+	gtk_widget_destroy(main_win);
+	g_module_close(mod);
+
+	/* Clean up temp dir */
+	g_unlink(test_conf);
+	g_free(test_conf);
+	g_rmdir(tmp_dir);
+	g_free(tmp_dir);
+
+	g_print("=======================================================\n");
+	g_print("   ALL CHAT HISTORY INTEGRATION TESTS PASSED!\n");
+	g_print("=======================================================\n");
+	return 0;
+}

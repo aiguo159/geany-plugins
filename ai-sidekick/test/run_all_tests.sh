@@ -99,6 +99,7 @@ run_test "integration/test_theme_switching" "Theme Switching & Dynamic Display R
 run_test "integration/test_streaming_queue" "Streaming Response, Queue & Interactive Controls (integration)"
 run_test "integration/test_rich_viewer_fallback" "On-Demand Rich WebKit Viewer & Fallback (integration)"
 run_test "integration/test_multi_provider_management" "Multi-Provider Management & Filtering (integration)"
+run_test "integration/test_chat_history" "Chat History, Docking & Auto-Titling (integration)"
 
 echo "======================================================================"
 echo "                         Test Results Summary"

@@ -32,14 +32,28 @@
 #include "ai_sidekick_viewer_gtk.h"
 #include "ai_sidekick_export.h"
 #include "ai_sidekick_db.h"
+#include "ai_sidekick_history.h"
 #include <string.h>
 
 static GtkWidget *ai_chat_panel = NULL;
+static GtkWidget *root_container = NULL;
+static GtkWidget *chat_vbox = NULL;
+static GtkWidget *current_paned = NULL;
+static AIHistoryPanel *history_panel = NULL;
 static GtkWidget *chat_textview = NULL;
 static GtkWidget *chat_input_textview = NULL;
 static GtkWidget *chat_input_scroll = NULL;
 static GString *chat_history = NULL;
 static AiSidekickViewer *current_viewer = NULL;
+
+static void chat_panel_apply_pin_mode(AIHistoryPinMode mode);
+static void on_history_conversation_selected(gint64 conversation_id, gpointer user_data);
+static void on_history_message_selected(gint64 conversation_id, gint64 message_id, gboolean uncollapse_thoughts, gpointer user_data);
+static void on_history_new_conversation(gpointer user_data);
+static void on_history_pin_mode_changed(AIHistoryPinMode mode, gpointer user_data);
+static void on_history_close_clicked(gpointer user_data);
+static void on_history_button_clicked(GtkButton *btn, gpointer user_data);
+static void on_paned_position_changed(GObject *gobject, GParamSpec *pspec, gpointer user_data);
 
 typedef struct {
 	guint64 id;
@@ -374,6 +388,8 @@ static void on_chat_stream_chunk(const gchar *chunk, gboolean is_done, gboolean 
 		active_first_token_ts = 0;
 
 		dispatch_next_queued_request();
+		if (history_panel)
+			ai_sidekick_history_panel_refresh(history_panel);
 	}
 	else if (is_error)
 	{
@@ -450,6 +466,8 @@ static void on_chat_stream_chunk(const gchar *chunk, gboolean is_done, gboolean 
 		active_first_token_ts = 0;
 
 		dispatch_next_queued_request();
+		if (history_panel)
+			ai_sidekick_history_panel_refresh(history_panel);
 	}
 }
 
@@ -505,6 +523,13 @@ void chat_panel_send_message(const gchar *message)
 	gint64 now_ms = g_get_real_time() / 1000;
 	gchar *timestamp = ai_sidekick_format_message_timestamp(AI_ROLE_USER, now_ms, 0);
 
+	if (active_conversation_id <= 0)
+	{
+		active_conversation_id = db_conversation_create("New Conversation");
+		active_session_id = active_conversation_id;
+		db_set_active_conversation_id(active_conversation_id);
+	}
+
 	if (!is_ai_busy && (!request_queue || g_queue_is_empty(request_queue)))
 	{
 		gint64 db_id = db_message_add_user_request(active_conversation_id, norm_message, active_model_id, AI_MESSAGE_STATUS_SENT);
@@ -542,6 +567,12 @@ void chat_panel_send_message(const gchar *message)
 
 		if (current_viewer && current_viewer->append_user_message)
 			current_viewer->append_user_message(user_id, norm_message, TRUE, timestamp);
+	}
+
+	if (history_panel)
+	{
+		ai_sidekick_history_panel_set_active_conversation(history_panel, active_conversation_id);
+		ai_sidekick_history_panel_refresh(history_panel);
 	}
 
 	g_free(norm_message);
@@ -788,6 +819,7 @@ static void on_new_chat_clicked(GtkButton *btn, gpointer user_data)
 	/* Create brand new conversation in DB */
 	active_conversation_id = db_conversation_create("New Conversation");
 	active_session_id = active_conversation_id;
+	db_set_active_conversation_id(active_conversation_id);
 
 	/* Clear current viewer UI */
 	if (current_viewer && current_viewer->clear)
@@ -795,6 +827,12 @@ static void on_new_chat_clicked(GtkButton *btn, gpointer user_data)
 
 	/* Reset next_seq_id to 1 */
 	next_seq_id = 1;
+
+	if (history_panel)
+	{
+		ai_sidekick_history_panel_set_active_conversation(history_panel, active_conversation_id);
+		ai_sidekick_history_panel_refresh(history_panel);
+	}
 }
 
 static void on_hide_thoughts_toggled(GtkToggleButton *btn, gpointer user_data)
@@ -858,10 +896,305 @@ static void on_export_clicked(GtkButton *btn, gpointer user_data)
 	gtk_menu_popup_at_widget(GTK_MENU(menu), GTK_WIDGET(btn), GDK_GRAVITY_SOUTH_WEST, GDK_GRAVITY_NORTH_WEST, NULL);
 }
 
+static void on_paned_position_changed(GObject *gobject, GParamSpec *pspec, gpointer user_data)
+{
+	(void)pspec;
+	(void)user_data;
+	GtkPaned *paned = GTK_PANED(gobject);
+	gint pos = gtk_paned_get_position(paned);
+	if (history_pin_mode == AI_HISTORY_PIN_SIDE)
+	{
+		if (pos >= 120)
+		{
+			history_side_width = pos;
+			save_config();
+		}
+	}
+	else if (history_pin_mode == AI_HISTORY_PIN_TOP)
+	{
+		if (pos >= 80)
+		{
+			history_top_height = pos;
+			save_config();
+		}
+	}
+}
+
+static void chat_panel_apply_pin_mode_internal(AIHistoryPinMode mode, gboolean present_window)
+{
+	history_pin_mode = (gint)mode;
+	if (mode == AI_HISTORY_PIN_SIDE || mode == AI_HISTORY_PIN_TOP)
+		history_is_open = TRUE;
+	else
+		history_is_open = present_window;
+	save_config();
+
+	if (!root_container || !chat_vbox || !history_panel)
+		return;
+
+	ai_sidekick_history_panel_set_pin_mode(history_panel, mode);
+
+	GtkWidget *history_widget = ai_sidekick_history_panel_get_widget(history_panel);
+	if (!history_widget)
+		return;
+
+	GtkWidget *toplevel = ai_chat_panel ? gtk_widget_get_toplevel(ai_chat_panel) : NULL;
+	GtkWindow *parent = GTK_IS_WINDOW(toplevel) ? GTK_WINDOW(toplevel) : NULL;
+
+	/* Ref both child widgets before re-parenting */
+	g_object_ref(chat_vbox);
+	g_object_ref(history_widget);
+
+	/* Remove from current parents */
+	GtkWidget *chat_p = gtk_widget_get_parent(chat_vbox);
+	if (chat_p)
+		gtk_container_remove(GTK_CONTAINER(chat_p), chat_vbox);
+
+	GtkWidget *hist_p = gtk_widget_get_parent(history_widget);
+	if (hist_p)
+		gtk_container_remove(GTK_CONTAINER(hist_p), history_widget);
+
+	/* If an existing paned exists in root_container, destroy it */
+	if (current_paned)
+	{
+		g_signal_handlers_disconnect_by_func(current_paned, G_CALLBACK(on_paned_position_changed), NULL);
+		gtk_widget_destroy(current_paned);
+		current_paned = NULL;
+	}
+
+	if (mode == AI_HISTORY_PIN_SIDE)
+	{
+		ai_sidekick_history_hide_modal(history_panel);
+		ai_sidekick_history_hide_float(history_panel);
+		ai_sidekick_history_hide_detached(history_panel);
+
+		current_paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
+		gtk_paned_pack1(GTK_PANED(current_paned), history_widget, FALSE, FALSE);
+		gtk_paned_pack2(GTK_PANED(current_paned), chat_vbox, TRUE, TRUE);
+		gtk_paned_set_position(GTK_PANED(current_paned), history_side_width);
+		g_signal_connect(current_paned, "notify::position", G_CALLBACK(on_paned_position_changed), NULL);
+		gtk_box_pack_start(GTK_BOX(root_container), current_paned, TRUE, TRUE, 0);
+		ai_sidekick_history_panel_refresh(history_panel);
+	}
+	else if (mode == AI_HISTORY_PIN_TOP)
+	{
+		ai_sidekick_history_hide_modal(history_panel);
+		ai_sidekick_history_hide_float(history_panel);
+		ai_sidekick_history_hide_detached(history_panel);
+
+		current_paned = gtk_paned_new(GTK_ORIENTATION_VERTICAL);
+		gtk_paned_pack1(GTK_PANED(current_paned), history_widget, FALSE, FALSE);
+		gtk_paned_pack2(GTK_PANED(current_paned), chat_vbox, TRUE, TRUE);
+		gtk_paned_set_position(GTK_PANED(current_paned), history_top_height);
+		g_signal_connect(current_paned, "notify::position", G_CALLBACK(on_paned_position_changed), NULL);
+		gtk_box_pack_start(GTK_BOX(root_container), current_paned, TRUE, TRUE, 0);
+		ai_sidekick_history_panel_refresh(history_panel);
+	}
+	else if (mode == AI_HISTORY_PIN_FLOAT)
+	{
+		ai_sidekick_history_hide_modal(history_panel);
+		ai_sidekick_history_hide_detached(history_panel);
+		gtk_box_pack_start(GTK_BOX(root_container), chat_vbox, TRUE, TRUE, 0);
+		if (present_window)
+			ai_sidekick_history_show_float(history_panel, parent);
+	}
+	else if (mode == AI_HISTORY_PIN_DETACHED)
+	{
+		ai_sidekick_history_hide_modal(history_panel);
+		ai_sidekick_history_hide_float(history_panel);
+		gtk_box_pack_start(GTK_BOX(root_container), chat_vbox, TRUE, TRUE, 0);
+		if (present_window)
+			ai_sidekick_history_show_detached(history_panel);
+	}
+	else /* AI_HISTORY_PIN_MODAL */
+	{
+		ai_sidekick_history_hide_float(history_panel);
+		ai_sidekick_history_hide_detached(history_panel);
+		gtk_box_pack_start(GTK_BOX(root_container), chat_vbox, TRUE, TRUE, 0);
+		if (present_window)
+			ai_sidekick_history_show_modal(history_panel, parent);
+	}
+
+	g_object_unref(chat_vbox);
+	g_object_unref(history_widget);
+
+	gtk_widget_show_all(root_container);
+}
+
+static void chat_panel_apply_pin_mode(AIHistoryPinMode mode)
+{
+	chat_panel_apply_pin_mode_internal(mode, FALSE);
+}
+
+static void on_history_conversation_selected(gint64 conversation_id, gpointer user_data)
+{
+	(void)user_data;
+	if (conversation_id <= 0)
+		return;
+
+	active_conversation_id = conversation_id;
+	active_session_id = conversation_id;
+	db_set_active_conversation_id(conversation_id);
+	chat_panel_load_active_conversation();
+
+	if (history_panel)
+		ai_sidekick_history_panel_set_active_conversation(history_panel, conversation_id);
+
+	if (chat_input_textview)
+		gtk_widget_grab_focus(chat_input_textview);
+}
+
+static void on_history_message_selected(gint64 conversation_id, gint64 message_id,
+                                        gboolean uncollapse_thoughts, gpointer user_data)
+{
+	(void)user_data;
+	if (conversation_id <= 0)
+		return;
+
+	gboolean reload_needed = (conversation_id != active_conversation_id);
+	active_conversation_id = conversation_id;
+	active_session_id = conversation_id;
+	db_set_active_conversation_id(conversation_id);
+
+	if (reload_needed)
+	{
+		chat_panel_load_active_conversation();
+	}
+
+	if (history_panel)
+		ai_sidekick_history_panel_set_active_conversation(history_panel, conversation_id);
+
+	if (message_id > 0 && current_viewer && current_viewer->focus_message)
+	{
+		gchar id_str[32];
+		g_snprintf(id_str, sizeof(id_str), "msg_%" G_GINT64_FORMAT, message_id);
+		current_viewer->focus_message(id_str, uncollapse_thoughts);
+	}
+
+	if (chat_input_textview)
+		gtk_widget_grab_focus(chat_input_textview);
+}
+
+static void on_history_new_conversation(gpointer user_data)
+{
+	(void)user_data;
+	on_new_chat_clicked(NULL, NULL);
+	if (chat_input_textview)
+		gtk_widget_grab_focus(chat_input_textview);
+}
+
+static void on_history_pin_mode_changed(AIHistoryPinMode mode, gpointer user_data)
+{
+	(void)user_data;
+	history_is_open = TRUE;
+	chat_panel_apply_pin_mode_internal(mode, TRUE);
+}
+
+gboolean chat_panel_is_history_open(void)
+{
+	if (!history_panel)
+		return FALSE;
+
+	if (history_pin_mode == AI_HISTORY_PIN_MODAL)
+		return ai_sidekick_history_is_modal_visible(history_panel);
+	else if (history_pin_mode == AI_HISTORY_PIN_FLOAT)
+		return ai_sidekick_history_is_float_visible(history_panel);
+	else if (history_pin_mode == AI_HISTORY_PIN_DETACHED)
+		return ai_sidekick_history_is_detached_visible(history_panel);
+	else
+		return (current_paned != NULL);
+}
+
+void chat_panel_open_history(void)
+{
+	if (!history_panel)
+		return;
+
+	history_is_open = TRUE;
+	chat_panel_apply_pin_mode_internal((AIHistoryPinMode)history_pin_mode, TRUE);
+}
+
+void chat_panel_close_history(void)
+{
+	history_is_open = FALSE;
+	save_config();
+
+	if (history_panel)
+	{
+		ai_sidekick_history_hide_modal(history_panel);
+		ai_sidekick_history_hide_float(history_panel);
+		ai_sidekick_history_hide_detached(history_panel);
+	}
+
+	if (current_paned)
+	{
+		g_signal_handlers_disconnect_by_func(current_paned, G_CALLBACK(on_paned_position_changed), NULL);
+
+		GtkWidget *history_widget = history_panel ? ai_sidekick_history_panel_get_widget(history_panel) : NULL;
+
+		g_object_ref(chat_vbox);
+		if (history_widget)
+			g_object_ref(history_widget);
+
+		GtkWidget *p1 = gtk_widget_get_parent(chat_vbox);
+		if (p1)
+			gtk_container_remove(GTK_CONTAINER(p1), chat_vbox);
+
+		if (history_widget)
+		{
+			GtkWidget *p2 = gtk_widget_get_parent(history_widget);
+			if (p2)
+				gtk_container_remove(GTK_CONTAINER(p2), history_widget);
+		}
+
+		gtk_widget_destroy(current_paned);
+		current_paned = NULL;
+
+		if (root_container && chat_vbox)
+			gtk_box_pack_start(GTK_BOX(root_container), chat_vbox, TRUE, TRUE, 0);
+
+		g_object_unref(chat_vbox);
+		if (history_widget)
+			g_object_unref(history_widget);
+
+		if (root_container)
+			gtk_widget_show_all(root_container);
+	}
+}
+
+static void on_history_close_clicked(gpointer user_data)
+{
+	(void)user_data;
+	chat_panel_close_history();
+}
+
+static void on_history_button_clicked(GtkButton *btn, gpointer user_data)
+{
+	(void)btn;
+	(void)user_data;
+	if (chat_panel_is_history_open())
+		chat_panel_close_history();
+	else
+		chat_panel_open_history();
+}
+
+AIHistoryPanel *chat_panel_get_history_panel(void)
+{
+	return history_panel;
+}
+
+void chat_panel_set_history_pin_mode(gint mode)
+{
+	if (mode >= 0 && mode <= 4)
+		chat_panel_apply_pin_mode((AIHistoryPinMode)mode);
+}
+
 GtkWidget *chat_panel_create(void)
 {
-	GtkWidget *chat_vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-	gtk_style_context_add_class(gtk_widget_get_style_context(chat_vbox), "ai-sidekick-panel");
+	root_container = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	gtk_style_context_add_class(gtk_widget_get_style_context(root_container), "ai-sidekick-panel");
+
+	chat_vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 
 	/* Top toolbar */
 	GtkWidget *top_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
@@ -875,6 +1208,11 @@ GtkWidget *chat_panel_create(void)
 	gtk_widget_set_tooltip_text(new_chat_btn, _("Start a new chat conversation"));
 	g_signal_connect(new_chat_btn, "clicked", G_CALLBACK(on_new_chat_clicked), NULL);
 	gtk_box_pack_start(GTK_BOX(top_bar), new_chat_btn, FALSE, FALSE, 2);
+
+	GtkWidget *history_btn = gtk_button_new_with_label(_("History"));
+	gtk_widget_set_tooltip_text(history_btn, _("Show conversation history (pop-out modal or docked panel)"));
+	g_signal_connect(history_btn, "clicked", G_CALLBACK(on_history_button_clicked), NULL);
+	gtk_box_pack_start(GTK_BOX(top_bar), history_btn, FALSE, FALSE, 2);
 
 	GtkWidget *hide_thoughts_chk = gtk_check_button_new_with_label(_("Hide Thoughts"));
 	gtk_widget_set_tooltip_text(hide_thoughts_chk, _("Hide thought process blocks in AI responses"));
@@ -945,8 +1283,28 @@ GtkWidget *chat_panel_create(void)
 	gtk_box_pack_start(GTK_BOX(chat_vbox), input_hbox, FALSE, FALSE, 0);
 
 	gtk_widget_show_all(chat_vbox);
-	ai_chat_panel = chat_vbox;
 
+	/* Initialize History Panel */
+	history_panel = ai_sidekick_history_panel_create();
+	ai_sidekick_history_panel_set_select_cb(history_panel, on_history_conversation_selected, NULL);
+	ai_sidekick_history_panel_set_select_message_cb(history_panel, on_history_message_selected, NULL);
+	ai_sidekick_history_panel_set_new_cb(history_panel, on_history_new_conversation, NULL);
+	ai_sidekick_history_panel_set_pin_mode_cb(history_panel, on_history_pin_mode_changed, NULL);
+	ai_sidekick_history_panel_set_close_cb(history_panel, on_history_close_clicked, NULL);
+
+	/* Apply restored pin mode */
+	ai_sidekick_history_panel_set_pin_mode(history_panel, (AIHistoryPinMode)history_pin_mode);
+	if (history_is_open && (history_pin_mode == AI_HISTORY_PIN_SIDE || history_pin_mode == AI_HISTORY_PIN_TOP))
+	{
+		chat_panel_apply_pin_mode((AIHistoryPinMode)history_pin_mode);
+	}
+	else
+	{
+		gtk_box_pack_start(GTK_BOX(root_container), chat_vbox, TRUE, TRUE, 0);
+		gtk_widget_show_all(root_container);
+	}
+
+	ai_chat_panel = root_container;
 	return ai_chat_panel;
 }
 
@@ -989,10 +1347,19 @@ void chat_panel_cleanup(void)
 		current_viewer->destroy();
 	current_viewer = NULL;
 
+	if (history_panel)
+	{
+		ai_sidekick_history_panel_destroy(history_panel);
+		history_panel = NULL;
+	}
+
 	if (ai_chat_panel)
 	{
 		gtk_widget_destroy(ai_chat_panel);
 		ai_chat_panel = NULL;
+		root_container = NULL;
+		chat_vbox = NULL;
+		current_paned = NULL;
 		chat_textview = NULL;
 		chat_input_textview = NULL;
 		chat_input_scroll = NULL;

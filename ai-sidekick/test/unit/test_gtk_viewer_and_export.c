@@ -474,6 +474,55 @@ static void test_gtk_viewer_copy_buttons_and_hide_thoughts(void)
 	viewer->destroy();
 }
 
+static void test_gtk_viewer_focus_and_uncollapse_thoughts(void)
+{
+	AiSidekickViewer *viewer = fn_viewer_gtk_get();
+	g_assert_nonnull(viewer);
+	g_assert_nonnull(viewer->focus_message);
+
+	GtkWidget *widget = viewer->create_widget();
+	g_assert_nonnull(widget);
+
+	/* Append AI message with thoughts */
+	viewer->append_ai_placeholder("msg_1", "10:00:00pm");
+	viewer->finalize_ai_message("msg_1", "<think>Detailed logical reasoning steps...</think>Answer here.", FALSE);
+
+	/* Get list box and row */
+	GtkWidget *child = gtk_bin_get_child(GTK_BIN(widget));
+	GtkWidget *list_box = GTK_IS_VIEWPORT(child) ? gtk_bin_get_child(GTK_BIN(child)) : child;
+	GList *rows = gtk_container_get_children(GTK_CONTAINER(list_box));
+	g_assert_cmpint(g_list_length(rows), ==, 1);
+	GtkWidget *ai_row = GTK_WIDGET(rows->data);
+
+	/* Find thought expander */
+	GtkWidget *content_box = (GtkWidget *)g_object_get_data(G_OBJECT(ai_row), "content-box");
+	g_assert_nonnull(content_box);
+	GList *cb_children = gtk_container_get_children(GTK_CONTAINER(content_box));
+	GtkWidget *expander = NULL;
+	for (GList *l = cb_children; l != NULL; l = l->next)
+	{
+		if (GTK_IS_EXPANDER(l->data))
+		{
+			expander = GTK_WIDGET(l->data);
+			break;
+		}
+	}
+	g_list_free(cb_children);
+	g_assert_nonnull(expander);
+
+	/* Initially thoughts must be collapsed */
+	g_assert_false(gtk_expander_get_expanded(GTK_EXPANDER(expander)));
+
+	/* Focus with uncollapse_thoughts = TRUE */
+	viewer->focus_message("msg_1", TRUE);
+	g_assert_true(gtk_expander_get_expanded(GTK_EXPANDER(expander)));
+	g_assert_true(gtk_widget_get_visible(expander));
+
+	g_list_free(rows);
+	viewer->clear();
+	viewer->destroy();
+}
+
 int main(int argc, char *argv[])
 {
 	gtk_init(&argc, &argv);
@@ -490,6 +539,7 @@ int main(int argc, char *argv[])
 	g_test_add_func("/gtk_viewer/lifecycle", test_gtk_viewer_lifecycle);
 	g_test_add_func("/gtk_viewer/queued_response_placement", test_gtk_viewer_queued_response_placement);
 	g_test_add_func("/gtk_viewer/copy_buttons_and_hide_thoughts", test_gtk_viewer_copy_buttons_and_hide_thoughts);
+	g_test_add_func("/gtk_viewer/focus_and_uncollapse_thoughts", test_gtk_viewer_focus_and_uncollapse_thoughts);
 
 	return g_test_run();
 }

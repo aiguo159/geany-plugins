@@ -46,4 +46,7 @@ void ai_send_prompt_stream_with_history(const gchar *message, GList *history, GC
 /* Direct convenience function that forwards response to chat panel */
 void send_to_ai(const gchar *message);
 
+/* Helper to select token parameter for OpenAI models (max_completion_tokens vs max_tokens) */
+const gchar *openai_token_param_name(const gchar *model_name);
+
 #endif /* AI_SIDEKICK_AI_H */

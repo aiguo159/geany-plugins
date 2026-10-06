@@ -31,6 +31,7 @@
 /* Active UI widgets */
 static GtkWidget *gtk_scrolled_window = NULL;
 static GtkWidget *gtk_list_box = NULL;
+static GtkWidget *highlighted_row = NULL;
 static GHashTable *message_rows = NULL; /* id_str -> GtkWidget* (GtkListBoxRow) */
 
 /* Active streaming references */
@@ -207,12 +208,20 @@ static void scroll_to_bottom(void)
 
 static void scroll_row_into_view(GtkWidget *row)
 {
-	if (!gtk_scrolled_window || !row)
+	if (!gtk_scrolled_window || !row || !gtk_list_box)
 		return;
 
 	GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(gtk_scrolled_window));
 	if (!adj)
 		return;
+
+	gint rx = 0, ry = 0;
+	if (!gtk_widget_translate_coordinates(row, gtk_list_box, 0, 0, &rx, &ry))
+	{
+		GtkAllocation alloc;
+		gtk_widget_get_allocation(row, &alloc);
+		ry = alloc.y;
+	}
 
 	GtkAllocation alloc;
 	gtk_widget_get_allocation(row, &alloc);
@@ -220,10 +229,10 @@ static void scroll_row_into_view(GtkWidget *row)
 	gdouble value = gtk_adjustment_get_value(adj);
 	gdouble page_size = gtk_adjustment_get_page_size(adj);
 
-	if (alloc.y < value)
-		gtk_adjustment_set_value(adj, alloc.y);
-	else if (alloc.y + alloc.height > value + page_size)
-		gtk_adjustment_set_value(adj, alloc.y + alloc.height - page_size);
+	if (ry < value || alloc.height > page_size)
+		gtk_adjustment_set_value(adj, ry);
+	else if (ry + alloc.height > value + page_size)
+		gtk_adjustment_set_value(adj, ry + alloc.height - page_size);
 }
 
 typedef struct {
@@ -371,6 +380,27 @@ static void set_thought_blocks_visibility(GtkWidget *widget, gboolean visible)
 		for (GList *l = children; l != NULL; l = l->next)
 		{
 			set_thought_blocks_visibility(GTK_WIDGET(l->data), visible);
+		}
+		g_list_free(children);
+	}
+}
+
+static void expand_thought_blocks_in_widget(GtkWidget *widget)
+{
+	if (!widget)
+		return;
+	if (g_object_get_data(G_OBJECT(widget), "is-thought-block"))
+	{
+		gtk_widget_set_visible(widget, TRUE);
+		if (GTK_IS_EXPANDER(widget))
+			gtk_expander_set_expanded(GTK_EXPANDER(widget), TRUE);
+	}
+	if (GTK_IS_CONTAINER(widget))
+	{
+		GList *children = gtk_container_get_children(GTK_CONTAINER(widget));
+		for (GList *l = children; l != NULL; l = l->next)
+		{
+			expand_thought_blocks_in_widget(GTK_WIDGET(l->data));
 		}
 		g_list_free(children);
 	}
@@ -780,6 +810,11 @@ static void init_viewer_css(void)
 		"  background-color: alpha(currentColor, 0.05);\n"
 		"  border: 1px solid alpha(currentColor, 0.15);\n"
 		"  border-radius: 5px;\n"
+		"}\n"
+		"/* Focused search match highlight */\n"
+		".ai-match-highlight {\n"
+		"  background-color: alpha(#3584e4, 0.12);\n"
+		"  border-left: 3px solid #3584e4;\n"
 		"}\n";
 
 	gtk_css_provider_load_from_data(css_prov, custom_css, -1, NULL);
@@ -1202,6 +1237,10 @@ static void viewer_gtk_clear(void)
 	if (message_rows)
 		g_hash_table_remove_all(message_rows);
 
+	if (highlighted_row && GTK_IS_WIDGET(highlighted_row))
+		gtk_style_context_remove_class(gtk_widget_get_style_context(highlighted_row), "ai-match-highlight");
+	highlighted_row = NULL;
+
 	active_ai_row = NULL;
 	active_ai_content_box = NULL;
 	active_ai_stream_label = NULL;
@@ -1221,6 +1260,58 @@ static void viewer_gtk_destroy(void)
 	gtk_list_box = NULL;
 }
 
+typedef struct {
+	GtkWidget *row;
+} FocusScrollData;
+
+static void on_focus_scroll_row_destroy(gpointer data, GObject *where_the_object_was)
+{
+	(void)where_the_object_was;
+	FocusScrollData *fsd = (FocusScrollData *)data;
+	fsd->row = NULL;
+}
+
+static gboolean on_focus_scroll_idle(gpointer user_data)
+{
+	FocusScrollData *fsd = (FocusScrollData *)user_data;
+	if (fsd->row && GTK_IS_WIDGET(fsd->row) && gtk_widget_get_parent(fsd->row))
+	{
+		scroll_row_into_view(fsd->row);
+		g_object_weak_unref(G_OBJECT(fsd->row), on_focus_scroll_row_destroy, fsd);
+	}
+	g_free(fsd);
+	return G_SOURCE_REMOVE;
+}
+
+static void viewer_gtk_focus_message(const gchar *id_str, gboolean uncollapse_thoughts)
+{
+	if (!id_str || !message_rows)
+		return;
+
+	GtkWidget *row = (GtkWidget *)g_hash_table_lookup(message_rows, id_str);
+	if (!row)
+		return;
+
+	if (uncollapse_thoughts)
+	{
+		expand_thought_blocks_in_widget(row);
+	}
+
+	if (highlighted_row && GTK_IS_WIDGET(highlighted_row))
+	{
+		gtk_style_context_remove_class(gtk_widget_get_style_context(highlighted_row), "ai-match-highlight");
+	}
+	highlighted_row = row;
+	gtk_style_context_add_class(gtk_widget_get_style_context(row), "ai-match-highlight");
+
+	scroll_row_into_view(row);
+
+	FocusScrollData *fsd = g_new0(FocusScrollData, 1);
+	fsd->row = row;
+	g_object_weak_ref(G_OBJECT(row), on_focus_scroll_row_destroy, fsd);
+	g_idle_add(on_focus_scroll_idle, fsd);
+}
+
 /* Singleton vtable instance */
 static AiSidekickViewer gtk_viewer_instance = {
 	.name = "gtk-native",
@@ -1233,6 +1324,7 @@ static AiSidekickViewer gtk_viewer_instance = {
 	.remove_queued_message = viewer_gtk_remove_queued_message,
 	.apply_theme = viewer_gtk_apply_theme,
 	.set_hide_thoughts = viewer_gtk_set_hide_thoughts,
+	.focus_message = viewer_gtk_focus_message,
 	.clear = viewer_gtk_clear,
 	.destroy = viewer_gtk_destroy,
 };

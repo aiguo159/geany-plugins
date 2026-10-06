@@ -45,6 +45,7 @@ struct _AiSidekickViewer {
 	/* Theme and layout */
 	void (*apply_theme)(const gchar *theme_name);
 	void (*set_hide_thoughts)(gboolean hide);
+	void (*focus_message)(const gchar *id_str, gboolean uncollapse_thoughts);
 	void (*clear)(void);
 	void (*destroy)(void);
 };

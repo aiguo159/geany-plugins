@@ -21,6 +21,7 @@ gchar *selected_model = NULL;
 gchar *config_file = NULL;
 gboolean reload_last_conversation = TRUE;
 gpointer geany_data = NULL;
+guint history_title_max_len = 36;
 
 int main(void)
 {
@@ -337,8 +338,112 @@ int main(void)
 	g_free(ts_older);
 	g_print("   PASS: Timestamp formatting (duration & older dates) verified\n\n");
 
-	/* 7. Test Cascade Deletion */
-	g_print("7. Testing Foreign Key Cascade Deletion...\n");
+	/* 7. Test Title Generation & Conversation Summaries */
+	g_print("7. Testing Auto-Titling and Conversation Summaries...\n");
+	gchar *gen1 = ai_sidekick_generate_title_from_text("### How to implement quicksort in C\nHere is an explanation...", 36);
+	g_assert_cmpstr(gen1, ==, "How to implement quicksort in C");
+	g_free(gen1);
+
+	gchar *long_prompt = "What is the best way to optimize SQLite transactions with WAL mode in high concurrency environments?";
+	gchar *gen2 = ai_sidekick_generate_title_from_text(long_prompt, 36);
+	g_print("   Auto-generated truncated title: '%s'\n", gen2);
+	g_assert_true(g_str_has_suffix(gen2, "..."));
+	g_assert_cmpuint(g_utf8_strlen(gen2, -1), <=, 36);
+	g_free(gen2);
+
+	/* Create a new conversation and verify auto-titling on first user message */
+	gint64 conv_auto = db_conversation_create("New Conversation");
+	g_assert_cmpint(conv_auto, >, 0);
+	gint64 msg_u = db_message_add_user_request(conv_auto, "How to build GTK3 apps with Glade?", id1, 0);
+	g_assert_cmpint(msg_u, >, 0);
+
+	AIConversationInfo *info_auto = db_conversation_get(conv_auto);
+	g_assert_nonnull(info_auto);
+	g_print("   Conversation auto-titled to: '%s'\n", info_auto->title);
+	g_assert_cmpstr(info_auto->title, ==, "How to build GTK3 apps with Glade?");
+	db_free_conversation_info(info_auto);
+
+	/* Check summaries list */
+	GList *summaries = db_conversation_list_summaries();
+	g_assert_nonnull(summaries);
+	g_assert_cmpuint(g_list_length(summaries), >=, 1);
+	AIConversationSummary *s_top = (AIConversationSummary *)summaries->data;
+	g_assert_cmpint(s_top->id, ==, conv_auto);
+	g_assert_cmpstr(s_top->title, ==, "How to build GTK3 apps with Glade?");
+	g_assert_cmpuint(s_top->message_count, >=, 1);
+	g_assert_nonnull(s_top->first_user_message);
+	g_assert_true(g_str_has_prefix(s_top->first_user_message, "How to build"));
+	db_free_conversation_summary_list(summaries);
+	g_print("   PASS: Auto-titling & db_conversation_list_summaries verified\n\n");
+
+	/* 8. Test FTS5 Full-Text Search and Target Filtering */
+	g_print("8. Testing SQLite FTS5 Full-Text Search with Target Flags...\n");
+	GList *search_hits = ai_sidekick_db_search_messages("Glade", AI_SEARCH_TARGET_DEFAULT, 10);
+	g_assert_nonnull(search_hits);
+	g_assert_cmpuint(g_list_length(search_hits), >=, 1);
+	AISidekickSearchResult *hit1 = (AISidekickSearchResult *)search_hits->data;
+	g_assert_cmpint(hit1->conversation_id, ==, conv_auto);
+	g_assert_cmpstr(hit1->conversation_title, ==, "How to build GTK3 apps with Glade?");
+	g_assert_nonnull(hit1->snippet);
+	g_assert_true(strstr(hit1->snippet, "Glade") != NULL);
+	g_print("   FTS5 match snippet: %s\n", hit1->snippet);
+	ai_sidekick_search_results_free(search_hits);
+
+	/* Target flags: User only vs AI only for user message */
+	GList *hits_user_only = ai_sidekick_db_search_messages("Glade", AI_SEARCH_TARGET_USER, 10);
+	g_assert_nonnull(hits_user_only);
+	ai_sidekick_search_results_free(hits_user_only);
+
+	GList *hits_ai_only = ai_sidekick_db_search_messages("Glade", AI_SEARCH_TARGET_AI, 10);
+	g_assert_null(hits_ai_only);
+
+	/* Zero flags (all unselected) returns NULL */
+	GList *hits_zero = ai_sidekick_db_search_messages("Glade", 0, 10);
+	g_assert_null(hits_zero);
+
+	/* Non-matching query */
+	GList *no_hits = ai_sidekick_db_search_messages("nonexistentxyzterm123", AI_SEARCH_TARGET_ALL, 10);
+	g_assert_null(no_hits);
+
+	/* Match in thoughts vs outside thoughts */
+	gint64 msg_think = db_message_add_response(0, conv_auto, AI_ROLE_ASSISTANT,
+	                                           "<think>\nLet us consider quantum computing\n</think>\nResulting calculation.",
+	                                           1, AI_MESSAGE_STATUS_COMPLETED, 100, 200);
+	g_assert_cmpint(msg_think, >, 0);
+
+	/* Default search has AI thoughts UNCHECKED: 'quantum' should NOT match */
+	GList *hits_think_def = ai_sidekick_db_search_messages("quantum", AI_SEARCH_TARGET_DEFAULT, 10);
+	g_assert_null(hits_think_def);
+
+	/* Checking AI thoughts: 'quantum' matches */
+	GList *hits_think = ai_sidekick_db_search_messages("quantum", AI_SEARCH_TARGET_THOUGHTS, 10);
+	g_assert_nonnull(hits_think);
+	AISidekickSearchResult *hit_th = (AISidekickSearchResult *)hits_think->data;
+	g_assert_true(hit_th->match_in_thoughts);
+	ai_sidekick_search_results_free(hits_think);
+
+	/* Checking AI thoughts via ALL flags */
+	GList *hits_think_all = ai_sidekick_db_search_messages("quantum", AI_SEARCH_TARGET_ALL, 10);
+	g_assert_nonnull(hits_think_all);
+	ai_sidekick_search_results_free(hits_think_all);
+
+	/* AI message body match: 'Resulting' matches in DEFAULT and AI, but not in THOUGHTS or USER */
+	GList *hits_out = ai_sidekick_db_search_messages("Resulting", AI_SEARCH_TARGET_DEFAULT, 10);
+	g_assert_nonnull(hits_out);
+	AISidekickSearchResult *hit_out = (AISidekickSearchResult *)hits_out->data;
+	g_assert_false(hit_out->match_in_thoughts);
+	ai_sidekick_search_results_free(hits_out);
+
+	GList *hits_out_th = ai_sidekick_db_search_messages("Resulting", AI_SEARCH_TARGET_THOUGHTS, 10);
+	g_assert_null(hits_out_th);
+
+	GList *hits_out_user = ai_sidekick_db_search_messages("Resulting", AI_SEARCH_TARGET_USER, 10);
+	g_assert_null(hits_out_user);
+
+	g_print("   PASS: FTS5 Target Flags (User, AI, AI Thoughts) verified\n\n");
+
+	/* 9. Test Cascade Deletion */
+	g_print("9. Testing Foreign Key Cascade Deletion...\n");
 	gboolean del_ok = db_session_delete(sess1);
 	g_assert_true(del_ok);
 

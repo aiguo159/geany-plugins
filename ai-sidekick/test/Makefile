@@ -35,7 +35,8 @@ INTEGRATION_TESTS := \
 	integration/test_theme_switching \
 	integration/test_streaming_queue \
 	integration/test_rich_viewer_fallback \
-	integration/test_multi_provider_management
+	integration/test_multi_provider_management \
+	integration/test_chat_history
 
 ALL_TESTS := $(UNIT_TESTS) $(INTEGRATION_TESTS)
 ALL_TEST_BINS := $(addprefix $(BUILD_DIR)/,$(ALL_TESTS))

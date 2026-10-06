@@ -40,4 +40,12 @@ void reparent_chat_panel(void);
 void chat_apply_theme(const gchar *theme_name);
 void reload_chat_display(void);
 
+/* History panel integration */
+typedef struct _AIHistoryPanel AIHistoryPanel;
+AIHistoryPanel *chat_panel_get_history_panel(void);
+void chat_panel_set_history_pin_mode(gint mode);
+gboolean chat_panel_is_history_open(void);
+void chat_panel_open_history(void);
+void chat_panel_close_history(void);
+
 #endif /* AI_SIDEKICK_CHAT_H */

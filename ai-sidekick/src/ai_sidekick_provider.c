@@ -1594,13 +1594,9 @@ void show_manage_providers_dialog(GtkWindow *parent,
 
 	gtk_paned_pack1(GTK_PANED(paned), left_box, TRUE, FALSE);
 
-	/* --- Right side: Allowed Models Frame --- */
+	/* --- Right side: Allowed Models --- */
 	GtkWidget *right_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
 	gtk_container_set_border_width(GTK_CONTAINER(right_box), 4);
-
-	GtkWidget *frame = gtk_frame_new(NULL);
-	GtkWidget *frame_vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
-	gtk_container_set_border_width(GTK_CONTAINER(frame_vbox), 8);
 
 	data.allowed_label = gtk_label_new(_("<b>Allowed Models:</b>"));
 	gtk_label_set_use_markup(GTK_LABEL(data.allowed_label), TRUE);
@@ -1640,13 +1636,11 @@ void show_manage_providers_dialog(GtkWindow *parent,
 	gtk_box_pack_start(GTK_BOX(model_btns), data.select_all_btn, TRUE, TRUE, 0);
 	gtk_box_pack_start(GTK_BOX(model_btns), data.clear_all_btn, TRUE, TRUE, 0);
 
-	gtk_box_pack_start(GTK_BOX(frame_vbox), data.allowed_label, FALSE, FALSE, 0);
-	gtk_box_pack_start(GTK_BOX(frame_vbox), data.model_search_entry, FALSE, FALSE, 0);
-	gtk_box_pack_start(GTK_BOX(frame_vbox), model_scroll, TRUE, TRUE, 0);
-	gtk_box_pack_start(GTK_BOX(frame_vbox), model_btns, FALSE, FALSE, 0);
+	gtk_box_pack_start(GTK_BOX(right_box), data.allowed_label, FALSE, FALSE, 0);
+	gtk_box_pack_start(GTK_BOX(right_box), data.model_search_entry, FALSE, FALSE, 0);
+	gtk_box_pack_start(GTK_BOX(right_box), model_scroll, TRUE, TRUE, 0);
+	gtk_box_pack_start(GTK_BOX(right_box), model_btns, FALSE, FALSE, 0);
 
-	gtk_container_add(GTK_CONTAINER(frame), frame_vbox);
-	gtk_box_pack_start(GTK_BOX(right_box), frame, TRUE, TRUE, 0);
 	gtk_paned_pack2(GTK_PANED(paned), right_box, TRUE, FALSE);
 
 	GtkTreeSelection *prov_sel = gtk_tree_view_get_selection(GTK_TREE_VIEW(data.prov_tree));

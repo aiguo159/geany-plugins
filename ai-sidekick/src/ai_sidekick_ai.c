@@ -216,6 +216,23 @@ static void on_ai_response_received(GObject *session, GAsyncResult *result, gpoi
 	g_free(ctx);
 }
 
+const gchar *openai_token_param_name(const gchar *model_name)
+{
+	if (!model_name)
+		return "max_tokens";
+
+	gchar *lower = g_ascii_strdown(model_name, -1);
+	gboolean use_comp = (g_str_has_prefix(lower, "o1") ||
+	                     g_str_has_prefix(lower, "o3") ||
+	                     g_str_has_prefix(lower, "o4") ||
+	                     g_str_has_prefix(lower, "gpt-5") ||
+	                     strstr(lower, "luna") != NULL ||
+	                     strstr(lower, "reason") != NULL);
+	g_free(lower);
+
+	return use_comp ? "max_completion_tokens" : "max_tokens";
+}
+
 static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, const gchar *key,
                                      const gchar *host, const gchar *message, GList *history, gboolean stream,
                                      gchar **out_url)
@@ -328,7 +345,7 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 		json_builder_add_string_value(builder, model);
 		if (max_tokens > 0)
 		{
-			json_builder_set_member_name(builder, "max_tokens");
+			json_builder_set_member_name(builder, openai_token_param_name(model));
 			json_builder_add_int_value(builder, max_tokens);
 		}
 		if (stream)
@@ -511,7 +528,7 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 		json_builder_add_string_value(builder, model);
 		if (max_tokens > 0)
 		{
-			json_builder_set_member_name(builder, "max_tokens");
+			json_builder_set_member_name(builder, openai_token_param_name(model));
 			json_builder_add_int_value(builder, max_tokens);
 		}
 		if (stream)

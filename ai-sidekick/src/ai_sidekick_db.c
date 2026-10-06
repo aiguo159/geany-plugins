@@ -35,6 +35,7 @@ extern gchar *config_file;
 extern gchar *ai_provider;
 extern gchar *selected_model;
 extern gboolean reload_last_conversation;
+extern guint history_title_max_len;
 
 #if defined(GEANY_VERSION)
 #include <geanyplugin.h>
@@ -377,7 +378,29 @@ gboolean db_init(void)
 		"CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id);\n"
 		"CREATE INDEX IF NOT EXISTS idx_messages_status ON messages(status);\n"
 		"CREATE INDEX IF NOT EXISTS idx_messages_role ON messages(role);\n"
-		"CREATE INDEX IF NOT EXISTS idx_ai_models_prov_model ON ai_models(provider, model_name);";
+		"CREATE INDEX IF NOT EXISTS idx_ai_models_prov_model ON ai_models(provider, model_name);\n"
+		"CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(\n"
+		"    conversation_id UNINDEXED,\n"
+		"    message_id UNINDEXED,\n"
+		"    role UNINDEXED,\n"
+		"    content,\n"
+		"    tokenize = 'unicode61'\n"
+		");\n"
+		"CREATE TRIGGER IF NOT EXISTS trg_messages_ai AFTER INSERT ON messages BEGIN\n"
+		"    INSERT INTO messages_fts(conversation_id, message_id, role, content)\n"
+		"    VALUES (new.conversation_id, new.id, new.role, new.content);\n"
+		"END;\n"
+		"CREATE TRIGGER IF NOT EXISTS trg_messages_ad AFTER DELETE ON messages BEGIN\n"
+		"    DELETE FROM messages_fts WHERE message_id = old.id;\n"
+		"END;\n"
+		"CREATE TRIGGER IF NOT EXISTS trg_messages_au AFTER UPDATE OF content ON messages BEGIN\n"
+		"    DELETE FROM messages_fts WHERE message_id = old.id;\n"
+		"    INSERT INTO messages_fts(conversation_id, message_id, role, content)\n"
+		"    VALUES (new.conversation_id, new.id, new.role, new.content);\n"
+		"END;\n"
+		"CREATE TRIGGER IF NOT EXISTS trg_conversations_ad AFTER DELETE ON conversations BEGIN\n"
+		"    DELETE FROM messages_fts WHERE conversation_id = old.id;\n"
+		"END;";
 
 	char *err_msg = NULL;
 	if (sqlite3_exec(db_handle, schema, NULL, NULL, &err_msg) != SQLITE_OK)
@@ -389,6 +412,13 @@ gboolean db_init(void)
 		db_handle = NULL;
 		return FALSE;
 	}
+
+	/* Backfill FTS5 index for any existing messages not yet indexed */
+	sqlite3_exec(db_handle,
+		"INSERT INTO messages_fts(conversation_id, message_id, role, content) "
+		"SELECT conversation_id, id, role, content FROM messages "
+		"WHERE id NOT IN (SELECT message_id FROM messages_fts);",
+		NULL, NULL, NULL);
 
 	/* Ensure active_conversation_id is initialized */
 	if (active_conversation_id <= 0)
@@ -697,6 +727,137 @@ void db_free_conversation_list(GList *list)
 	g_list_free_full(list, (GDestroyNotify)db_free_conversation_info);
 }
 
+gchar *ai_sidekick_generate_title_from_text(const gchar *content, gsize max_len)
+{
+	if (!content || !*content)
+		return g_strdup("New Conversation");
+
+	if (max_len == 0)
+		max_len = 36;
+
+	/* Find first non-empty line and skip leading markdown symbols (#, >, -, *, numbers) */
+	const gchar *p = content;
+	while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
+		p++;
+
+	while (*p == '#' || *p == '>' || *p == '-' || *p == '*' || g_ascii_isdigit(*p) || *p == '.' || *p == ' ')
+	{
+		if (*p == '\n' || *p == '\r')
+			break;
+		p++;
+	}
+
+	while (*p == ' ' || *p == '\t')
+		p++;
+
+	if (!*p)
+		p = content;
+
+	/* Collect text until end of first line, replacing newlines/tabs with space */
+	GString *res = g_string_new("");
+	gboolean in_space = FALSE;
+
+	const gchar *iter = p;
+	while (*iter && *iter != '\n' && *iter != '\r')
+	{
+		gunichar ch = g_utf8_get_char(iter);
+		if (g_unichar_isspace(ch))
+		{
+			if (!in_space && res->len > 0)
+			{
+				g_string_append_c(res, ' ');
+				in_space = TRUE;
+			}
+		}
+		else
+		{
+			gchar buf[8] = {0};
+			gint len = g_unichar_to_utf8(ch, buf);
+			g_string_append_len(res, buf, len);
+			in_space = FALSE;
+		}
+		iter = g_utf8_next_char(iter);
+	}
+
+	gchar *str = g_string_free(res, FALSE);
+	g_strstrip(str);
+
+	if (!*str)
+	{
+		g_free(str);
+		return g_strdup("New Conversation");
+	}
+
+	/* UTF-8 truncate if longer than max_len */
+	glong char_count = g_utf8_strlen(str, -1);
+	if ((gsize)char_count > max_len)
+	{
+		gsize target_chars = (max_len > 3) ? (max_len - 3) : max_len;
+		gchar *end_ptr = g_utf8_offset_to_pointer(str, target_chars);
+		gchar *truncated = g_strndup(str, end_ptr - str);
+		g_strstrip(truncated);
+		gchar *final_title = g_strdup_printf("%s...", truncated);
+		g_free(truncated);
+		g_free(str);
+		return final_title;
+	}
+
+	return str;
+}
+
+GList *db_conversation_list_summaries(void)
+{
+	if (!db_handle && !db_init())
+		return NULL;
+
+	const char *sql =
+		"SELECT c.id, c.user_id, c.title, c.created_at, c.updated_at, "
+		"       (SELECT COUNT(*) FROM messages WHERE conversation_id = c.id) AS msg_count, "
+		"       (SELECT content FROM messages WHERE conversation_id = c.id AND role = 1 ORDER BY id ASC LIMIT 1) AS first_msg, "
+		"       (SELECT \"1st_timestamp\" FROM messages WHERE conversation_id = c.id AND role = 1 ORDER BY id ASC LIMIT 1) AS first_msg_ts "
+		"FROM conversations c "
+		"ORDER BY c.updated_at DESC, c.id DESC;";
+
+	sqlite3_stmt *stmt = NULL;
+	GList *list = NULL;
+
+	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		while (sqlite3_step(stmt) == SQLITE_ROW)
+		{
+			AIConversationSummary *s = g_new0(AIConversationSummary, 1);
+			s->id = sqlite3_column_int64(stmt, 0);
+			s->user_id = sqlite3_column_int64(stmt, 1);
+			s->title = g_strdup((const gchar *)sqlite3_column_text(stmt, 2));
+			s->created_at = sqlite3_column_int64(stmt, 3);
+			s->updated_at = sqlite3_column_int64(stmt, 4);
+			s->message_count = (guint)sqlite3_column_int(stmt, 5);
+			const gchar *first_m = (const gchar *)sqlite3_column_text(stmt, 6);
+			s->first_user_message = first_m ? g_strdup(first_m) : NULL;
+			s->first_message_ts = sqlite3_column_int64(stmt, 7);
+			if (s->first_message_ts <= 0)
+				s->first_message_ts = s->created_at;
+			list = g_list_append(list, s);
+		}
+		sqlite3_finalize(stmt);
+	}
+	return list;
+}
+
+void db_free_conversation_summary(AIConversationSummary *summary)
+{
+	if (!summary)
+		return;
+	g_free(summary->title);
+	g_free(summary->first_user_message);
+	g_free(summary);
+}
+
+void db_free_conversation_summary_list(GList *list)
+{
+	g_list_free_full(list, (GDestroyNotify)db_free_conversation_summary);
+}
+
 gint64 db_get_active_conversation_id(void)
 {
 	if (active_conversation_id <= 0)
@@ -830,6 +991,39 @@ gint64 db_message_add_user_request(gint64 conversation_id, const gchar *content,
 		sqlite3_step(stmt);
 		sqlite3_finalize(stmt);
 	}
+
+	/* Auto-update conversation title if it is default 'New Conversation' */
+	const char *q_cur_title = "SELECT title FROM conversations WHERE id = ? LIMIT 1;";
+	sqlite3_stmt *t_stmt = NULL;
+	gchar *cur_title = NULL;
+	if (sqlite3_prepare_v2(db_handle, q_cur_title, -1, &t_stmt, NULL) == SQLITE_OK)
+	{
+		sqlite3_bind_int64(t_stmt, 1, conversation_id);
+		if (sqlite3_step(t_stmt) == SQLITE_ROW)
+		{
+			const gchar *ct = (const gchar *)sqlite3_column_text(t_stmt, 0);
+			if (ct)
+				cur_title = g_strdup(ct);
+		}
+		sqlite3_finalize(t_stmt);
+	}
+
+	if (!cur_title || g_strcmp0(cur_title, "New Conversation") == 0 || !*cur_title)
+	{
+		guint max_t_len = (history_title_max_len >= 10) ? history_title_max_len : 36;
+		gchar *auto_title = ai_sidekick_generate_title_from_text(content, max_t_len);
+		const char *upd_title_sql = "UPDATE conversations SET title = ? WHERE id = ?;";
+		sqlite3_stmt *u_stmt = NULL;
+		if (sqlite3_prepare_v2(db_handle, upd_title_sql, -1, &u_stmt, NULL) == SQLITE_OK)
+		{
+			sqlite3_bind_text(u_stmt, 1, auto_title, -1, SQLITE_TRANSIENT);
+			sqlite3_bind_int64(u_stmt, 2, conversation_id);
+			sqlite3_step(u_stmt);
+			sqlite3_finalize(u_stmt);
+		}
+		g_free(auto_title);
+	}
+	g_free(cur_title);
 
 	sqlite3_exec(db_handle, "COMMIT;", NULL, NULL, NULL);
 	return user_msg_id;
@@ -1042,3 +1236,422 @@ GList *db_message_list_by_session(gint64 session_id)
 {
 	return db_message_list_by_conversation(session_id);
 }
+
+/* -------------------------------------------------------------------------- */
+/* Full-Text Search (FTS5) Support                                            */
+/* -------------------------------------------------------------------------- */
+
+void ai_sidekick_search_result_free(AISidekickSearchResult *res)
+{
+	if (!res)
+		return;
+	g_free(res->conversation_title);
+	g_free(res->snippet);
+	g_free(res);
+}
+
+void ai_sidekick_search_results_free(GList *list)
+{
+	g_list_free_full(list, (GDestroyNotify)ai_sidekick_search_result_free);
+}
+
+static gboolean is_match_in_thoughts(const gchar *content, const gchar *raw_snippet)
+{
+	if (!content || !raw_snippet)
+		return FALSE;
+
+	if (!strstr(content, "<think>"))
+		return FALSE;
+
+	/* Find first highlight marker in snippet */
+	const gchar *b_start = strstr(raw_snippet, "[[[B]]]");
+	if (!b_start)
+		return FALSE;
+
+	const gchar *b_end = strstr(b_start, "[[[/B]]]");
+	if (!b_end)
+		return FALSE;
+
+	/* Extract context window around [[[B]]]...[[[/B]]] from raw_snippet */
+	const gchar *ctx_start = b_start;
+	gint count = 0;
+	while (ctx_start > raw_snippet && count < 20)
+	{
+		if (strncmp(ctx_start - 3, "...", 3) == 0)
+			break;
+		ctx_start--;
+		count++;
+	}
+
+	const gchar *ctx_end = b_end + 8;
+	count = 0;
+	while (*ctx_end && count < 20)
+	{
+		if (strncmp(ctx_end, "...", 3) == 0)
+			break;
+		ctx_end++;
+		count++;
+	}
+
+	/* Build anchor string by stripping [[[B]]] and [[[/B]]] inside [ctx_start, ctx_end) */
+	GString *anchor = g_string_sized_new((gsize)(ctx_end - ctx_start));
+	const gchar *p = ctx_start;
+	while (p < ctx_end)
+	{
+		if (strncmp(p, "[[[B]]]", 7) == 0)
+		{
+			p += 7;
+		}
+		else if (strncmp(p, "[[[/B]]]", 8) == 0)
+		{
+			p += 8;
+		}
+		else
+		{
+			g_string_append_c(anchor, *p);
+			p++;
+		}
+	}
+
+	gchar *anchor_str = g_string_free(anchor, FALSE);
+	gchar *term = g_strndup(b_start + 7, (gsize)(b_end - (b_start + 7)));
+
+	/* Find position of the matched term in content */
+	const gchar *match_ptr = NULL;
+	if (anchor_str && *anchor_str)
+	{
+		const gchar *anchor_pos = strstr(content, anchor_str);
+		if (anchor_pos && term && *term)
+		{
+			const gchar *term_in_anchor = strstr(anchor_str, term);
+			if (term_in_anchor)
+				match_ptr = anchor_pos + (term_in_anchor - anchor_str);
+			else
+				match_ptr = anchor_pos;
+		}
+		else
+		{
+			match_ptr = anchor_pos;
+		}
+	}
+	if (!match_ptr && term && *term)
+	{
+		match_ptr = strstr(content, term);
+	}
+
+	gboolean in_thoughts = FALSE;
+	if (match_ptr)
+	{
+		/* Check if match_ptr falls inside any <think>...</think> block */
+		const gchar *scan = content;
+		while (*scan)
+		{
+			const gchar *t_start = strstr(scan, "<think>");
+			if (!t_start)
+				break;
+			const gchar *t_end = strstr(t_start + 7, "</think>");
+			if (!t_end)
+			{
+				if (match_ptr >= t_start + 7)
+				{
+					in_thoughts = TRUE;
+					break;
+				}
+				break;
+			}
+			if (match_ptr >= t_start + 7 && match_ptr < t_end)
+			{
+				in_thoughts = TRUE;
+				break;
+			}
+			scan = t_end + 8;
+		}
+	}
+
+	g_free(anchor_str);
+	g_free(term);
+	return in_thoughts;
+}
+
+static gchar *format_pango_snippet(const gchar *raw_snippet)
+{
+	if (!raw_snippet || !*raw_snippet)
+		return g_strdup("");
+
+	gchar *escaped = g_markup_escape_text(raw_snippet, -1);
+	GString *out = g_string_new(NULL);
+	const gchar *p = escaped;
+
+	while (*p)
+	{
+		if (g_str_has_prefix(p, "&lt;think&gt;"))
+		{
+			p += 12;
+			g_string_append_c(out, ' ');
+		}
+		else if (g_str_has_prefix(p, "&lt;/think&gt;"))
+		{
+			p += 13;
+			g_string_append_c(out, ' ');
+		}
+		else if (g_str_has_prefix(p, "[[[B]]]"))
+		{
+			g_string_append(out, "<span weight=\"bold\" color=\"#3584e4\">");
+			p += 7;
+		}
+		else if (g_str_has_prefix(p, "[[[/B]]]"))
+		{
+			g_string_append(out, "</span>");
+			p += 8;
+		}
+		else
+		{
+			g_string_append_c(out, *p);
+			p++;
+		}
+	}
+	g_free(escaped);
+	return g_string_free(out, FALSE);
+}
+
+static gchar *format_fts5_query(const gchar *user_query)
+{
+	if (!user_query)
+		return NULL;
+
+	gchar **tokens = g_strsplit_set(user_query, " \t\r\n", -1);
+	if (!tokens)
+		return NULL;
+
+	GString *fts_query = g_string_new(NULL);
+	for (gint i = 0; tokens[i] != NULL; i++)
+	{
+		gchar *tok = g_strstrip(tokens[i]);
+		if (!*tok)
+			continue;
+
+		GString *clean_tok = g_string_new(NULL);
+		for (const gchar *c = tok; *c; c++)
+		{
+			if (*c != '"')
+				g_string_append_c(clean_tok, *c);
+		}
+
+		if (clean_tok->len > 0)
+		{
+			if (fts_query->len > 0)
+				g_string_append(fts_query, " AND ");
+			g_string_append_printf(fts_query, "\"%s\"*", clean_tok->str);
+		}
+		g_string_free(clean_tok, TRUE);
+	}
+	g_strfreev(tokens);
+
+	if (fts_query->len == 0)
+	{
+		g_string_free(fts_query, TRUE);
+		return NULL;
+	}
+	return g_string_free(fts_query, FALSE);
+}
+
+static gchar *extract_thought_process_db(const gchar *text)
+{
+	if (!text)
+		return NULL;
+	const gchar *start = strstr(text, "<think>");
+	if (!start)
+		return NULL;
+	start += 7;
+	const gchar *end = strstr(start, "</think>");
+	gchar *res = NULL;
+	if (end)
+		res = g_strndup(start, (gsize)(end - start));
+	else
+		res = g_strdup(start);
+	g_strstrip(res);
+	if (!*res)
+	{
+		g_free(res);
+		return NULL;
+	}
+	return res;
+}
+
+static gchar *strip_thought_process_db(const gchar *text)
+{
+	if (!text)
+		return g_strdup("");
+	const gchar *start = strstr(text, "<think>");
+	if (!start)
+		return g_strdup(text);
+
+	GString *out = g_string_sized_new(strlen(text));
+	const gchar *p = text;
+	while (*p)
+	{
+		const gchar *t_start = strstr(p, "<think>");
+		if (!t_start)
+		{
+			g_string_append(out, p);
+			break;
+		}
+		if (t_start > p)
+			g_string_append_len(out, p, (gssize)(t_start - p));
+		const gchar *t_end = strstr(t_start + 7, "</think>");
+		if (t_end)
+			p = t_end + 8;
+		else
+			break;
+	}
+	gchar *res = g_string_free(out, FALSE);
+	g_strstrip(res);
+	return res;
+}
+
+static gchar *extract_snippet_match_term(const gchar *raw_snippet)
+{
+	if (!raw_snippet)
+		return NULL;
+	const gchar *b_start = strstr(raw_snippet, "[[[B]]]");
+	if (!b_start)
+		return NULL;
+	const gchar *b_end = strstr(b_start, "[[[/B]]]");
+	if (!b_end)
+		return NULL;
+	return g_strndup(b_start + 7, (gsize)(b_end - (b_start + 7)));
+}
+
+static gboolean should_include_search_result(gint role, const gchar *content, const gchar *raw_snippet,
+                                             guint target_flags, gboolean *out_match_in_thoughts)
+{
+	if (role == AI_ROLE_USER)
+	{
+		if (!(target_flags & AI_SEARCH_TARGET_USER))
+			return FALSE;
+		*out_match_in_thoughts = FALSE;
+		return TRUE;
+	}
+
+	/* AI messages (Assistant or Error) */
+	if (!(target_flags & (AI_SEARCH_TARGET_AI | AI_SEARCH_TARGET_THOUGHTS)))
+		return FALSE;
+
+	gboolean snippet_in_th = is_match_in_thoughts(content, raw_snippet);
+	gboolean want_ai = (target_flags & AI_SEARCH_TARGET_AI) != 0;
+	gboolean want_th = (target_flags & AI_SEARCH_TARGET_THOUGHTS) != 0;
+
+	/* If user checked both AI messages and AI thoughts, include regardless of where snippet fell */
+	if (want_ai && want_th)
+	{
+		*out_match_in_thoughts = snippet_in_th;
+		return TRUE;
+	}
+
+	/* If message has no thoughts at all */
+	if (!content || !strstr(content, "<think>"))
+	{
+		if (!want_ai)
+			return FALSE;
+		*out_match_in_thoughts = FALSE;
+		return TRUE;
+	}
+
+	/* Check term occurrence in thoughts vs body */
+	gchar *term = extract_snippet_match_term(raw_snippet);
+	gchar *th = extract_thought_process_db(content);
+	gchar *st = strip_thought_process_db(content);
+
+	gboolean in_th = (th && term && strcasestr(th, term) != NULL);
+	gboolean in_st = (st && term && strcasestr(st, term) != NULL);
+
+	g_free(term);
+	g_free(th);
+	g_free(st);
+
+	if (want_th && !want_ai)
+	{
+		if (!in_th)
+			return FALSE;
+		*out_match_in_thoughts = TRUE;
+		return TRUE;
+	}
+
+	if (want_ai && !want_th)
+	{
+		if (!in_st)
+			return FALSE;
+		*out_match_in_thoughts = FALSE;
+		return TRUE;
+	}
+
+	return FALSE;
+}
+
+GList *ai_sidekick_db_search_messages(const gchar *query, guint target_flags, gint limit)
+{
+	if (!db_handle && !db_init())
+		return NULL;
+
+	if (target_flags == 0)
+		return NULL;
+
+	gchar *fts_query = format_fts5_query(query);
+	if (!fts_query)
+		return NULL;
+
+	if (limit <= 0)
+		limit = 50;
+
+	const char *sql =
+		"SELECT f.conversation_id, f.message_id, f.role, "
+		"       COALESCE(c.title, 'Untitled'), COALESCE(m.\"1st_timestamp\", c.created_at, 0), "
+		"       snippet(messages_fts, 3, '[[[B]]]', '[[[/B]]]', ' ... ', 20), "
+		"       m.content "
+		"FROM messages_fts f "
+		"JOIN conversations c ON c.id = f.conversation_id "
+		"JOIN messages m ON m.id = f.message_id "
+		"WHERE messages_fts MATCH ? "
+		"ORDER BY f.rank "
+		"LIMIT ?;";
+
+	sqlite3_stmt *stmt = NULL;
+	GList *results = NULL;
+
+	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		sqlite3_bind_text(stmt, 1, fts_query, -1, SQLITE_TRANSIENT);
+		sqlite3_bind_int(stmt, 2, limit);
+
+		while (sqlite3_step(stmt) == SQLITE_ROW)
+		{
+			gint role = sqlite3_column_int(stmt, 2);
+			const gchar *raw_snippet = (const gchar *)sqlite3_column_text(stmt, 5);
+			const gchar *raw_content = (const gchar *)sqlite3_column_text(stmt, 6);
+			gboolean match_in_th = FALSE;
+
+			if (!should_include_search_result(role, raw_content, raw_snippet, target_flags, &match_in_th))
+				continue;
+
+			AISidekickSearchResult *res = g_new0(AISidekickSearchResult, 1);
+			res->conversation_id = sqlite3_column_int64(stmt, 0);
+			res->message_id = sqlite3_column_int64(stmt, 1);
+			res->role = role;
+			res->conversation_title = g_strdup((const gchar *)sqlite3_column_text(stmt, 3));
+			res->timestamp = sqlite3_column_int64(stmt, 4);
+			res->match_in_thoughts = match_in_th;
+			res->snippet = format_pango_snippet(raw_snippet);
+
+			results = g_list_append(results, res);
+		}
+		sqlite3_finalize(stmt);
+	}
+	else
+	{
+		g_warning("AI-Sidekick DB: FTS5 search prepare failed: %s", sqlite3_errmsg(db_handle));
+	}
+
+	g_free(fts_query);
+	return results;
+}
+
