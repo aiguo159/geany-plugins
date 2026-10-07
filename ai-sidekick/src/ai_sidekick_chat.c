@@ -1012,6 +1012,113 @@ static void on_jump_to_clicked(GtkButton *btn, gpointer user_data)
 	                         GDK_GRAVITY_SOUTH_WEST, GDK_GRAVITY_NORTH_WEST, NULL);
 }
 
+static gchar *format_branch_menu_label(int turn_idx, const gchar *text)
+{
+	gchar *preview = format_jump_menu_label(text);
+	gchar *res = g_strdup_printf("Turn %d: %s", turn_idx, preview);
+	g_free(preview);
+	return res;
+}
+
+static void on_branch_latest_activated(GtkMenuItem *item, gpointer user_data)
+{
+	(void)item;
+	(void)user_data;
+	gint64 new_conv_id = db_conversation_branch(active_conversation_id, 0, NULL);
+	if (new_conv_id > 0)
+	{
+		db_set_active_conversation_id(new_conv_id);
+		chat_panel_load_active_conversation();
+		if (history_panel)
+		{
+			ai_sidekick_history_panel_refresh(history_panel);
+			ai_sidekick_history_panel_set_active_conversation(history_panel, new_conv_id);
+		}
+	}
+}
+
+static void on_branch_turn_activated(GtkMenuItem *item, gpointer user_data)
+{
+	(void)item;
+	const gchar *id_str = (const gchar *)user_data;
+	if (!id_str)
+		return;
+
+	gint64 msg_id = 0;
+	if (g_str_has_prefix(id_str, "msg_"))
+		msg_id = g_ascii_strtoll(id_str + 4, NULL, 10);
+	else
+		msg_id = g_ascii_strtoll(id_str, NULL, 10);
+
+	gint64 turn_end_id = db_message_get_turn_end_id(msg_id);
+	gint64 new_conv_id = db_conversation_branch(active_conversation_id, turn_end_id, NULL);
+	if (new_conv_id > 0)
+	{
+		db_set_active_conversation_id(new_conv_id);
+		chat_panel_load_active_conversation();
+		if (history_panel)
+		{
+			ai_sidekick_history_panel_refresh(history_panel);
+			ai_sidekick_history_panel_set_active_conversation(history_panel, new_conv_id);
+		}
+	}
+}
+
+static void on_branch_clicked(GtkButton *btn, gpointer user_data)
+{
+	(void)user_data;
+	GtkWidget *menu = gtk_menu_new();
+
+	/* Top item: Branch from latest response */
+	GtkWidget *latest_item = gtk_menu_item_new_with_label(_("🌿 Branch from latest response"));
+	gtk_widget_set_tooltip_text(latest_item, _("Fork conversation after the latest response"));
+	g_signal_connect(latest_item, "activate", G_CALLBACK(on_branch_latest_activated), NULL);
+	gtk_menu_shell_append(GTK_MENU_SHELL(menu), latest_item);
+
+	GtkWidget *sep = gtk_separator_menu_item_new();
+	gtk_menu_shell_append(GTK_MENU_SHELL(menu), sep);
+
+	/* Turns list */
+	GList *messages = NULL;
+	if (current_viewer && current_viewer->get_user_messages)
+	{
+		messages = current_viewer->get_user_messages();
+	}
+
+	if (!messages)
+	{
+		GtkWidget *item = gtk_menu_item_new_with_label(_("No turns to branch from"));
+		gtk_widget_set_sensitive(item, FALSE);
+		gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+	}
+	else
+	{
+		int turn_idx = 1;
+		for (GList *l = messages; l != NULL; l = l->next, turn_idx++)
+		{
+			AiViewerUserMessage *um = (AiViewerUserMessage *)l->data;
+			if (!um)
+				continue;
+
+			gchar *label = format_branch_menu_label(turn_idx, um->text);
+			GtkWidget *item = gtk_menu_item_new_with_label(label);
+			g_free(label);
+
+			if (um->text && *um->text)
+				gtk_widget_set_tooltip_text(item, um->text);
+
+			g_signal_connect_data(item, "activate", G_CALLBACK(on_branch_turn_activated),
+			                      g_strdup(um->id_str), closure_free_data, 0);
+			gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+		}
+		ai_sidekick_free_user_messages(messages);
+	}
+
+	gtk_widget_show_all(menu);
+	gtk_menu_popup_at_widget(GTK_MENU(menu), GTK_WIDGET(btn),
+	                         GDK_GRAVITY_SOUTH_WEST, GDK_GRAVITY_NORTH_WEST, NULL);
+}
+
 static void on_menu_collapse_user_activated(GtkMenuItem *item, gpointer user_data)
 {
 	(void)item;
@@ -1482,6 +1589,11 @@ GtkWidget *chat_panel_create(void)
 	gtk_widget_set_tooltip_text(clear_btn, _("Clear current chat display"));
 	g_signal_connect(clear_btn, "clicked", G_CALLBACK(on_clear_chat_clicked), NULL);
 	gtk_box_pack_end(GTK_BOX(top_bar), clear_btn, FALSE, FALSE, 0);
+
+	GtkWidget *branch_btn = gtk_button_new_with_label(_("Branch ▾"));
+	gtk_widget_set_tooltip_text(branch_btn, _("Branch/fork conversation from latest response or earlier turn"));
+	g_signal_connect(branch_btn, "clicked", G_CALLBACK(on_branch_clicked), NULL);
+	gtk_box_pack_end(GTK_BOX(top_bar), branch_btn, FALSE, FALSE, 0);
 
 	GtkWidget *jump_btn = gtk_button_new_with_label(_("Jump to ▾"));
 	gtk_widget_set_tooltip_text(jump_btn, _("Jump to a user message in conversation"));

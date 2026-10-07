@@ -87,6 +87,7 @@ echo "--- 1. Unit Tests ---"
 run_test "unit/test_markdown_features" "Markdown & Table Processing (unit)"
 run_test "unit/test_mathjax" "MathJax HTML Structure (unit)"
 run_test "unit/test_db_sessions" "SQLite DB, Model Mapping & Sessions (unit)"
+run_test "unit/test_branching" "Chat Branching & Ancestry Inheritance (unit)"
 run_test "unit/test_gtk_viewer_and_export" "GTK Viewer, Pango Markdown & Math Export (unit)"
 
 echo ""

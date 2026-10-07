@@ -69,6 +69,9 @@ typedef struct {
 	gint64 id;
 	gint64 user_id;
 	gchar *title;
+	gint64 parent_conversation_id;
+	gint64 branch_message_id;
+	gboolean is_deleted;
 	gint64 created_at;
 	gint64 updated_at;
 } AIConversationInfo;
@@ -80,6 +83,8 @@ typedef struct {
 	gchar *title;
 	gchar *first_user_message;
 	guint message_count;
+	gint64 parent_conversation_id;
+	gint64 branch_message_id;
 	gint64 created_at;
 	gint64 updated_at;
 	gint64 first_message_ts;
@@ -130,6 +135,15 @@ void db_free_conversation_summary_list(GList *list);
 gchar *ai_sidekick_generate_title_from_text(const gchar *content, gsize max_len);
 gint64 db_get_active_conversation_id(void);
 void db_set_active_conversation_id(gint64 conversation_id);
+
+/* Conversation Branching */
+gint64 db_conversation_branch(gint64 parent_id, gint64 branch_message_id, const gchar *custom_title);
+gchar *db_conversation_generate_branch_title(gint64 parent_id);
+gboolean db_conversation_is_branch(gint64 conversation_id);
+gint64 db_conversation_get_parent(gint64 conversation_id);
+gint64 db_conversation_get_branch_point(gint64 conversation_id);
+gint64 db_conversation_get_latest_message_id(gint64 conversation_id);
+gint64 db_message_get_turn_end_id(gint64 message_id);
 
 /* Backward compatibility aliases for Sessions */
 gint64 db_session_create(const gchar *title);

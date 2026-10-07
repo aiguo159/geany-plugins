@@ -131,6 +131,12 @@ static void db_run_migrations(void)
 	if (has_conversations)
 	{
 		sqlite3_exec(db_handle, "ALTER TABLE conversations ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1;", NULL, NULL, NULL);
+		sqlite3_exec(db_handle, "ALTER TABLE conversations ADD COLUMN parent_conversation_id INTEGER REFERENCES conversations(id) ON DELETE SET NULL;", NULL, NULL, NULL);
+		sqlite3_exec(db_handle, "ALTER TABLE conversations ADD COLUMN branch_message_id INTEGER REFERENCES messages(id);", NULL, NULL, NULL);
+		sqlite3_exec(db_handle, "ALTER TABLE conversations ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0;", NULL, NULL, NULL);
+		sqlite3_exec(db_handle, "CREATE INDEX IF NOT EXISTS idx_conversations_parent ON conversations(parent_conversation_id);", NULL, NULL, NULL);
+		sqlite3_exec(db_handle, "CREATE INDEX IF NOT EXISTS idx_conversations_branch_msg ON conversations(branch_message_id);", NULL, NULL, NULL);
+		sqlite3_exec(db_handle, "CREATE INDEX IF NOT EXISTS idx_conversations_deleted ON conversations(is_deleted);", NULL, NULL, NULL);
 	}
 
 	gboolean has_messages = FALSE;
@@ -360,6 +366,9 @@ gboolean db_init(void)
 		"    id INTEGER PRIMARY KEY AUTOINCREMENT,"
 		"    user_id INTEGER NOT NULL DEFAULT 1,"
 		"    title TEXT NOT NULL DEFAULT 'New Conversation',"
+		"    parent_conversation_id INTEGER REFERENCES conversations(id) ON DELETE SET NULL,"
+		"    branch_message_id INTEGER REFERENCES messages(id),"
+		"    is_deleted INTEGER NOT NULL DEFAULT 0,"
 		"    created_at INTEGER NOT NULL,"
 		"    updated_at INTEGER NOT NULL"
 		");\n"
@@ -375,6 +384,9 @@ gboolean db_init(void)
 		"    ai_model_id INTEGER REFERENCES ai_models(id)"
 		");\n"
 		"CREATE INDEX IF NOT EXISTS idx_conversations_user ON conversations(user_id);\n"
+		"CREATE INDEX IF NOT EXISTS idx_conversations_parent ON conversations(parent_conversation_id);\n"
+		"CREATE INDEX IF NOT EXISTS idx_conversations_branch_msg ON conversations(branch_message_id);\n"
+		"CREATE INDEX IF NOT EXISTS idx_conversations_deleted ON conversations(is_deleted);\n"
 		"CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id);\n"
 		"CREATE INDEX IF NOT EXISTS idx_messages_status ON messages(status);\n"
 		"CREATE INDEX IF NOT EXISTS idx_messages_role ON messages(role);\n"
@@ -632,15 +644,48 @@ gboolean db_conversation_delete(gint64 conversation_id)
 	if (!db_handle || conversation_id <= 0)
 		return FALSE;
 
-	const char *sql = "DELETE FROM conversations WHERE id = ?;";
-	sqlite3_stmt *stmt = NULL;
-	gboolean ok = FALSE;
-
-	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
+	/* Check if this conversation has active child branches */
+	const char *check_sql = "SELECT COUNT(*) FROM conversations WHERE parent_conversation_id = ? AND is_deleted = 0;";
+	sqlite3_stmt *c_stmt = NULL;
+	gint child_count = 0;
+	if (sqlite3_prepare_v2(db_handle, check_sql, -1, &c_stmt, NULL) == SQLITE_OK)
 	{
-		sqlite3_bind_int64(stmt, 1, conversation_id);
-		ok = (sqlite3_step(stmt) == SQLITE_DONE);
-		sqlite3_finalize(stmt);
+		sqlite3_bind_int64(c_stmt, 1, conversation_id);
+		if (sqlite3_step(c_stmt) == SQLITE_ROW)
+			child_count = sqlite3_column_int(c_stmt, 0);
+		sqlite3_finalize(c_stmt);
+	}
+
+	gboolean ok = FALSE;
+	if (child_count > 0)
+	{
+		/* Soft delete to preserve shared history for child branches */
+		const char *soft_sql = "UPDATE conversations SET is_deleted = 1 WHERE id = ?;";
+		sqlite3_stmt *stmt = NULL;
+		if (sqlite3_prepare_v2(db_handle, soft_sql, -1, &stmt, NULL) == SQLITE_OK)
+		{
+			sqlite3_bind_int64(stmt, 1, conversation_id);
+			ok = (sqlite3_step(stmt) == SQLITE_DONE);
+			sqlite3_finalize(stmt);
+		}
+	}
+	else
+	{
+		/* Hard delete if no child branches exist */
+		const char *del_sql = "DELETE FROM conversations WHERE id = ?;";
+		sqlite3_stmt *stmt = NULL;
+		if (sqlite3_prepare_v2(db_handle, del_sql, -1, &stmt, NULL) == SQLITE_OK)
+		{
+			sqlite3_bind_int64(stmt, 1, conversation_id);
+			ok = (sqlite3_step(stmt) == SQLITE_DONE);
+			sqlite3_finalize(stmt);
+		}
+
+		/* Prune any soft-deleted ancestors that no longer have active children */
+		sqlite3_exec(db_handle,
+			"DELETE FROM conversations WHERE is_deleted = 1 AND id NOT IN ("
+			"  SELECT DISTINCT parent_conversation_id FROM conversations WHERE parent_conversation_id IS NOT NULL AND is_deleted = 0"
+			");", NULL, NULL, NULL);
 	}
 
 	if (active_conversation_id == conversation_id || active_session_id == conversation_id)
@@ -667,7 +712,8 @@ AIConversationInfo *db_conversation_get(gint64 conversation_id)
 	if (!db_handle || conversation_id <= 0)
 		return NULL;
 
-	const char *sql = "SELECT id, user_id, title, created_at, updated_at FROM conversations WHERE id = ? LIMIT 1;";
+	const char *sql = "SELECT id, user_id, title, parent_conversation_id, branch_message_id, is_deleted, created_at, updated_at "
+	                  "FROM conversations WHERE id = ? LIMIT 1;";
 	sqlite3_stmt *stmt = NULL;
 	AIConversationInfo *info = NULL;
 
@@ -680,8 +726,13 @@ AIConversationInfo *db_conversation_get(gint64 conversation_id)
 			info->id = sqlite3_column_int64(stmt, 0);
 			info->user_id = sqlite3_column_int64(stmt, 1);
 			info->title = g_strdup((const gchar *)sqlite3_column_text(stmt, 2));
-			info->created_at = sqlite3_column_int64(stmt, 3);
-			info->updated_at = sqlite3_column_int64(stmt, 4);
+			if (sqlite3_column_type(stmt, 3) != SQLITE_NULL)
+				info->parent_conversation_id = sqlite3_column_int64(stmt, 3);
+			if (sqlite3_column_type(stmt, 4) != SQLITE_NULL)
+				info->branch_message_id = sqlite3_column_int64(stmt, 4);
+			info->is_deleted = sqlite3_column_int(stmt, 5) ? TRUE : FALSE;
+			info->created_at = sqlite3_column_int64(stmt, 6);
+			info->updated_at = sqlite3_column_int64(stmt, 7);
 		}
 		sqlite3_finalize(stmt);
 	}
@@ -693,7 +744,8 @@ GList *db_conversation_list(void)
 	if (!db_handle && !db_init())
 		return NULL;
 
-	const char *sql = "SELECT id, user_id, title, created_at, updated_at FROM conversations ORDER BY updated_at DESC, id DESC;";
+	const char *sql = "SELECT id, user_id, title, parent_conversation_id, branch_message_id, is_deleted, created_at, updated_at "
+	                  "FROM conversations WHERE is_deleted = 0 ORDER BY updated_at DESC, id DESC;";
 	sqlite3_stmt *stmt = NULL;
 	GList *list = NULL;
 
@@ -705,13 +757,230 @@ GList *db_conversation_list(void)
 			info->id = sqlite3_column_int64(stmt, 0);
 			info->user_id = sqlite3_column_int64(stmt, 1);
 			info->title = g_strdup((const gchar *)sqlite3_column_text(stmt, 2));
-			info->created_at = sqlite3_column_int64(stmt, 3);
-			info->updated_at = sqlite3_column_int64(stmt, 4);
+			if (sqlite3_column_type(stmt, 3) != SQLITE_NULL)
+				info->parent_conversation_id = sqlite3_column_int64(stmt, 3);
+			if (sqlite3_column_type(stmt, 4) != SQLITE_NULL)
+				info->branch_message_id = sqlite3_column_int64(stmt, 4);
+			info->is_deleted = sqlite3_column_int(stmt, 5) ? TRUE : FALSE;
+			info->created_at = sqlite3_column_int64(stmt, 6);
+			info->updated_at = sqlite3_column_int64(stmt, 7);
 			list = g_list_append(list, info);
 		}
 		sqlite3_finalize(stmt);
 	}
 	return list;
+}
+
+gchar *db_conversation_generate_branch_title(gint64 parent_id)
+{
+	AIConversationInfo *info = db_conversation_get(parent_id);
+	const gchar *orig_title = (info && info->title && *info->title) ? info->title : "Conversation";
+
+	/* Find base title by stripping any existing ' (branched.*)' */
+	gchar *base_title = g_strdup(orig_title);
+	gchar *b_pos = g_strrstr(base_title, " (branched");
+	if (b_pos)
+		*b_pos = '\0';
+	g_strstrip(base_title);
+	if (!*base_title)
+	{
+		g_free(base_title);
+		base_title = g_strdup("Conversation");
+	}
+
+	if (info)
+		db_free_conversation_info(info);
+
+	/* Check existing non-deleted titles for base_title and base_title (branched...) */
+	const char *sql = "SELECT title FROM conversations WHERE is_deleted = 0 AND (title = ? OR title LIKE ?);";
+	sqlite3_stmt *stmt = NULL;
+	GHashTable *used_titles = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+
+	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		gchar *pattern = g_strdup_printf("%s (branched%%", base_title);
+		sqlite3_bind_text(stmt, 1, base_title, -1, SQLITE_TRANSIENT);
+		sqlite3_bind_text(stmt, 2, pattern, -1, SQLITE_TRANSIENT);
+		g_free(pattern);
+
+		while (sqlite3_step(stmt) == SQLITE_ROW)
+		{
+			const gchar *t = (const gchar *)sqlite3_column_text(stmt, 0);
+			if (t)
+				g_hash_table_add(used_titles, g_strdup(t));
+		}
+		sqlite3_finalize(stmt);
+	}
+
+	/* Candidate 1: "Base (branched)" */
+	gchar *cand1 = g_strdup_printf("%s (branched)", base_title);
+	if (!g_hash_table_contains(used_titles, cand1))
+	{
+		g_hash_table_destroy(used_titles);
+		g_free(base_title);
+		return cand1;
+	}
+	g_free(cand1);
+
+	/* Candidates 2, 3, 4...: "Base (branched %d)" */
+	for (int num = 2; num < 10000; num++)
+	{
+		gchar *cand = g_strdup_printf("%s (branched %d)", base_title, num);
+		if (!g_hash_table_contains(used_titles, cand))
+		{
+			g_hash_table_destroy(used_titles);
+			g_free(base_title);
+			return cand;
+		}
+		g_free(cand);
+	}
+
+	g_hash_table_destroy(used_titles);
+	gchar *fallback = g_strdup_printf("%s (branched %u)", base_title, (guint)time(NULL));
+	g_free(base_title);
+	return fallback;
+}
+
+gint64 db_message_get_turn_end_id(gint64 message_id)
+{
+	if (message_id <= 0 || !db_handle)
+		return message_id;
+
+	/* If message_id is odd (user message), check if its paired AI response exists (message_id + 1) */
+	if ((message_id % 2) != 0)
+	{
+		gint64 paired_id = message_id + 1;
+		const char *sql = "SELECT COUNT(*) FROM messages WHERE id = ?;";
+		sqlite3_stmt *stmt = NULL;
+		gint count = 0;
+		if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
+		{
+			sqlite3_bind_int64(stmt, 1, paired_id);
+			if (sqlite3_step(stmt) == SQLITE_ROW)
+				count = sqlite3_column_int(stmt, 0);
+			sqlite3_finalize(stmt);
+		}
+		if (count > 0)
+			return paired_id;
+	}
+
+	return message_id;
+}
+
+gint64 db_conversation_get_latest_message_id(gint64 conversation_id)
+{
+	if (conversation_id <= 0 || !db_handle)
+		return 0;
+
+	const char *sql =
+		"WITH RECURSIVE ancestor_chain(conv_id, cutoff_msg_id) AS (\n"
+		"    SELECT id, 9223372036854775807 FROM conversations WHERE id = ?\n"
+		"    UNION ALL\n"
+		"    SELECT c.parent_conversation_id, c.branch_message_id\n"
+		"    FROM conversations c JOIN ancestor_chain ac ON c.id = ac.conv_id\n"
+		"    WHERE c.parent_conversation_id IS NOT NULL\n"
+		")\n"
+		"SELECT COALESCE(MAX(m.id), 0)\n"
+		"FROM ancestor_chain ac\n"
+		"JOIN messages m ON m.conversation_id = ac.conv_id\n"
+		"WHERE m.id <= ac.cutoff_msg_id;";
+
+	sqlite3_stmt *stmt = NULL;
+	gint64 max_id = 0;
+	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		sqlite3_bind_int64(stmt, 1, conversation_id);
+		if (sqlite3_step(stmt) == SQLITE_ROW)
+			max_id = sqlite3_column_int64(stmt, 0);
+		sqlite3_finalize(stmt);
+	}
+	return max_id;
+}
+
+gint64 db_conversation_branch(gint64 parent_id, gint64 branch_message_id, const gchar *custom_title)
+{
+	if (!db_handle && !db_init())
+		return 0;
+
+	if (parent_id <= 0)
+		parent_id = db_get_active_conversation_id();
+
+	if (parent_id <= 0)
+		return 0;
+
+	if (branch_message_id <= 0)
+	{
+		branch_message_id = db_conversation_get_latest_message_id(parent_id);
+	}
+	else
+	{
+		branch_message_id = db_message_get_turn_end_id(branch_message_id);
+	}
+
+	gchar *title = (custom_title && *custom_title) ?
+		g_strdup(custom_title) : db_conversation_generate_branch_title(parent_id);
+
+	gint64 now_ms = g_get_real_time() / 1000;
+	gint64 branch_id = 0;
+
+	const char *sql =
+		"INSERT INTO conversations (title, parent_conversation_id, branch_message_id, is_deleted, created_at, updated_at)\n"
+		"VALUES (?, ?, ?, 0, ?, ?);";
+
+	sqlite3_stmt *stmt = NULL;
+	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		sqlite3_bind_text(stmt, 1, title, -1, SQLITE_TRANSIENT);
+		sqlite3_bind_int64(stmt, 2, parent_id);
+		if (branch_message_id > 0)
+			sqlite3_bind_int64(stmt, 3, branch_message_id);
+		else
+			sqlite3_bind_null(stmt, 3);
+		sqlite3_bind_int64(stmt, 4, now_ms);
+		sqlite3_bind_int64(stmt, 5, now_ms);
+
+		if (sqlite3_step(stmt) == SQLITE_DONE)
+		{
+			branch_id = sqlite3_last_insert_rowid(db_handle);
+		}
+		sqlite3_finalize(stmt);
+	}
+
+	g_free(title);
+	return branch_id;
+}
+
+gboolean db_conversation_is_branch(gint64 conversation_id)
+{
+	if (conversation_id <= 0 || !db_handle)
+		return FALSE;
+	AIConversationInfo *info = db_conversation_get(conversation_id);
+	gboolean is_br = (info && info->parent_conversation_id > 0);
+	if (info)
+		db_free_conversation_info(info);
+	return is_br;
+}
+
+gint64 db_conversation_get_parent(gint64 conversation_id)
+{
+	if (conversation_id <= 0 || !db_handle)
+		return 0;
+	AIConversationInfo *info = db_conversation_get(conversation_id);
+	gint64 pid = info ? info->parent_conversation_id : 0;
+	if (info)
+		db_free_conversation_info(info);
+	return pid;
+}
+
+gint64 db_conversation_get_branch_point(gint64 conversation_id)
+{
+	if (conversation_id <= 0 || !db_handle)
+		return 0;
+	AIConversationInfo *info = db_conversation_get(conversation_id);
+	gint64 bpt = info ? info->branch_message_id : 0;
+	if (info)
+		db_free_conversation_info(info);
+	return bpt;
 }
 
 void db_free_conversation_info(AIConversationInfo *info)
@@ -814,8 +1083,10 @@ GList *db_conversation_list_summaries(void)
 		"SELECT c.id, c.user_id, c.title, c.created_at, c.updated_at, "
 		"       (SELECT COUNT(*) FROM messages WHERE conversation_id = c.id) AS msg_count, "
 		"       (SELECT content FROM messages WHERE conversation_id = c.id AND role = 1 ORDER BY id ASC LIMIT 1) AS first_msg, "
-		"       (SELECT \"1st_timestamp\" FROM messages WHERE conversation_id = c.id AND role = 1 ORDER BY id ASC LIMIT 1) AS first_msg_ts "
+		"       (SELECT \"1st_timestamp\" FROM messages WHERE conversation_id = c.id AND role = 1 ORDER BY id ASC LIMIT 1) AS first_msg_ts, "
+		"       c.parent_conversation_id, c.branch_message_id "
 		"FROM conversations c "
+		"WHERE c.is_deleted = 0 "
 		"ORDER BY c.updated_at DESC, c.id DESC;";
 
 	sqlite3_stmt *stmt = NULL;
@@ -837,6 +1108,10 @@ GList *db_conversation_list_summaries(void)
 			s->first_message_ts = sqlite3_column_int64(stmt, 7);
 			if (s->first_message_ts <= 0)
 				s->first_message_ts = s->created_at;
+			if (sqlite3_column_type(stmt, 8) != SQLITE_NULL)
+				s->parent_conversation_id = sqlite3_column_int64(stmt, 8);
+			if (sqlite3_column_type(stmt, 9) != SQLITE_NULL)
+				s->branch_message_id = sqlite3_column_int64(stmt, 9);
 			list = g_list_append(list, s);
 		}
 		sqlite3_finalize(stmt);
@@ -1165,9 +1440,24 @@ GList *db_message_list_by_conversation(gint64 conversation_id)
 	if (!db_handle && !db_init())
 		return NULL;
 
-	const char *sql = "SELECT id, conversation_id, role, content, ai_model_id, \"1st_timestamp\", "
-	                  "\"2nd_timestamp\", status, attach_list "
-	                  "FROM messages WHERE conversation_id = ? ORDER BY id ASC;";
+	const char *sql =
+		"WITH RECURSIVE ancestor_chain(conv_id, cutoff_msg_id, depth) AS (\n"
+		"    SELECT id, 9223372036854775807 AS cutoff_msg_id, 0 AS depth\n"
+		"    FROM conversations\n"
+		"    WHERE id = ?\n"
+		"    UNION ALL\n"
+		"    SELECT c.parent_conversation_id, c.branch_message_id, ac.depth + 1\n"
+		"    FROM conversations c\n"
+		"    JOIN ancestor_chain ac ON c.id = ac.conv_id\n"
+		"    WHERE c.parent_conversation_id IS NOT NULL\n"
+		")\n"
+		"SELECT m.id, m.conversation_id, m.role, m.content, m.ai_model_id, \"1st_timestamp\", \n"
+		"       \"2nd_timestamp\", status, attach_list \n"
+		"FROM ancestor_chain ac \n"
+		"JOIN messages m ON m.conversation_id = ac.conv_id \n"
+		"WHERE m.id <= ac.cutoff_msg_id \n"
+		"ORDER BY m.id ASC;";
+
 	sqlite3_stmt *stmt = NULL;
 	GList *list = NULL;
 

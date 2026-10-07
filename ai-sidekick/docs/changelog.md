@@ -4,6 +4,29 @@ All notable changes, feature additions, and key bug fixes for the AI-Sidekick Ge
 
 ---
 
+## [0.1.4] - 2026-10-06
+
+### Added
+- **Chat Branching (Stage 1: Core Tree Architecture & Top Toolbar Branching)**:
+  - **Zero-Copy Shared History ($O(1)$ Branching)**:
+    - New conversation branches share prior turns with their ancestor conversation without duplicating messages in SQLite.
+    - Ancestry schema tracking with `parent_conversation_id`, `branch_message_id`, and `is_deleted`.
+    - Recursive Common Table Expression (CTE) query traversing ancestor chains to load message history up to the designated branch cutoff.
+  - **Collision-Free Auto-Titling**:
+    - Intelligent title derivation naming branches: `"Original (branched)"`, `"Original (branched 2)"`, `"Original (branched 3)"`, etc.
+  - **Soft-Deletion Safety**:
+    - Deleting a parent conversation whose history is referenced by active child branches marks the record soft-deleted (`is_deleted = 1`), hiding it from history listings while preserving shared messages for all child branches.
+  - **Turn-Pair Integrity**:
+    - Branching from either a user prompt or its corresponding AI response preserves conversation context by resolving to the turn-end boundary.
+  - **Top Toolbar "Branch ▾" Button**:
+    - Placed directly next to the "Jump to ▾" button on the chat header toolbar.
+    - Displays a menu with "Latest (full conversation)" and a numbered list of earlier turns with prompt text snippets.
+    - Instantly switches to the newly branched conversation and refreshes the message viewer.
+  - **Branching Unit Test Suite**:
+    - Added `test_branching.c` verifying $O(1)$ zero message copying, title formatting, divergence, multi-level nested branching, and soft-delete safety.
+
+---
+
 ## [0.1.3] - 2026-10-06
 
 ### Added

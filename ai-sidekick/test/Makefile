@@ -25,6 +25,7 @@ UNIT_TESTS := \
 	unit/test_markdown_features \
 	unit/test_mathjax \
 	unit/test_db_sessions \
+	unit/test_branching \
 	unit/test_gtk_viewer_and_export
 
 INTEGRATION_TESTS := \
@@ -57,6 +58,9 @@ $(BUILD_DIR)/unit/test_mathjax: $(SRCDIR)/unit/test_mathjax.c | $(BUILD_DIR)/uni
 	$(CC) $(CFLAGS) $< -o $@ $(GLIB_FLAGS)
 
 $(BUILD_DIR)/unit/test_db_sessions: $(SRCDIR)/unit/test_db_sessions.c $(SRC_PLUGIN_DIR)/src/ai_sidekick_db.c | $(BUILD_DIR)/unit
+	$(CC) $(CFLAGS) -I$(SRC_PLUGIN_DIR)/src $^ -o $@ $(GLIB_FLAGS)
+
+$(BUILD_DIR)/unit/test_branching: $(SRCDIR)/unit/test_branching.c $(SRC_PLUGIN_DIR)/src/ai_sidekick_db.c | $(BUILD_DIR)/unit
 	$(CC) $(CFLAGS) -I$(SRC_PLUGIN_DIR)/src $^ -o $@ $(GLIB_FLAGS)
 
 $(BUILD_DIR)/unit/test_gtk_viewer_and_export: $(SRCDIR)/unit/test_gtk_viewer_and_export.c | $(BUILD_DIR)/unit
