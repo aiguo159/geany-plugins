@@ -1039,10 +1039,11 @@ static void on_stream_line_ready(GObject *stream, GAsyncResult *result, gpointer
 	                                    ctx->cancellable, on_stream_line_ready, ctx);
 }
 
-void ai_send_prompt_stream_with_history(const gchar *message, GList *history, GCancellable *cancellable, AiStreamCallback callback, gpointer user_data)
+void ai_send_prompt_stream_with_model(const gchar *model_name, const gchar *message, GList *history, GCancellable *cancellable, AiStreamCallback callback, gpointer user_data)
 {
+	const gchar *effective_model = (model_name && *model_name) ? model_name : selected_model;
 	gchar *url = NULL;
-	SoupMessage *msg = build_ai_message(ai_provider, selected_model, api_key, openai_compatible_host, message, history, TRUE, &url);
+	SoupMessage *msg = build_ai_message(ai_provider, effective_model, api_key, openai_compatible_host, message, history, TRUE, &url);
 	if (!msg || !url)
 	{
 		if (callback)
@@ -1058,9 +1059,14 @@ void ai_send_prompt_stream_with_history(const gchar *message, GList *history, GC
 	ctx->provider = g_strdup(ai_provider);
 	ctx->msg = g_object_ref(msg);
 
-	DBG_FMT_LOG("Streaming request to AI server: %s", url);
+	DBG_FMT_LOG("Streaming request to AI server: %s (model: %s)", url, effective_model ? effective_model : "(null)");
 	soup_session_send_async(soup_session, msg, G_PRIORITY_DEFAULT, cancellable, on_stream_send_ready, ctx);
 	g_free(url);
+}
+
+void ai_send_prompt_stream_with_history(const gchar *message, GList *history, GCancellable *cancellable, AiStreamCallback callback, gpointer user_data)
+{
+	ai_send_prompt_stream_with_model(NULL, message, history, cancellable, callback, user_data);
 }
 
 void ai_send_prompt_stream(const gchar *message, GCancellable *cancellable, AiStreamCallback callback, gpointer user_data)
@@ -1068,10 +1074,11 @@ void ai_send_prompt_stream(const gchar *message, GCancellable *cancellable, AiSt
 	ai_send_prompt_stream_with_history(message, NULL, cancellable, callback, user_data);
 }
 
-void ai_send_prompt(const gchar *message, AiResponseCallback callback, gpointer user_data)
+void ai_send_prompt_with_model(const gchar *model_name, const gchar *message, AiResponseCallback callback, gpointer user_data)
 {
+	const gchar *effective_model = (model_name && *model_name) ? model_name : selected_model;
 	gchar *url = NULL;
-	SoupMessage *msg = build_ai_message(ai_provider, selected_model, api_key, openai_compatible_host, message, NULL, FALSE, &url);
+	SoupMessage *msg = build_ai_message(ai_provider, effective_model, api_key, openai_compatible_host, message, NULL, FALSE, &url);
 	if (!msg || !url)
 	{
 		if (callback)
@@ -1083,9 +1090,14 @@ void ai_send_prompt(const gchar *message, AiResponseCallback callback, gpointer 
 	AiRequestContext *ctx = g_new0(AiRequestContext, 1);
 	ctx->callback = callback;
 	ctx->user_data = user_data;
-	DBG_FMT_LOG("Sending non-streaming request to AI server: %s", url);
+	DBG_FMT_LOG("Sending non-streaming request to AI server: %s (model: %s)", url, effective_model ? effective_model : "(null)");
 	soup_session_send_and_read_async(soup_session, msg, G_PRIORITY_DEFAULT, NULL, on_ai_response_received, ctx);
 	g_free(url);
+}
+
+void ai_send_prompt(const gchar *message, AiResponseCallback callback, gpointer user_data)
+{
+	ai_send_prompt_with_model(NULL, message, callback, user_data);
 }
 
 void send_to_ai(const gchar *message)

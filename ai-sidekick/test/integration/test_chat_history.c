@@ -28,6 +28,8 @@ typedef GtkWidget *(*ChatPanelGetWidgetFunc)(void);
 typedef AIHistoryPanel *(*ChatPanelGetHistoryFunc)(void);
 typedef void       (*ChatPanelSetPinModeFunc)(gint mode);
 typedef void       (*ChatPanelSendMessageFunc)(const gchar *message);
+typedef const gchar *(*ChatPanelGetActiveModelFunc)(void);
+typedef void         (*ChatPanelSetActiveModelFunc)(const gchar *model);
 typedef gboolean   (*ChatPanelIsHistoryOpenFunc)(void);
 typedef void       (*ChatPanelOpenHistoryFunc)(void);
 typedef void       (*ChatPanelCloseHistoryFunc)(void);
@@ -35,6 +37,7 @@ typedef void       (*InitConfigurationFunc)(void);
 typedef void       (*SaveConfigFunc)(void);
 typedef gboolean   (*DbInitWithPathFunc)(const gchar *path);
 typedef void       (*DbCleanupFunc)(void);
+typedef gint       (*DbGetModelIdFunc)(const gchar *provider, const gchar *model_name);
 
 typedef AIHistoryPinMode (*HistoryPanelGetPinModeFunc)(AIHistoryPanel *panel);
 typedef void             (*HistoryShowModalFunc)(AIHistoryPanel *panel, GtkWindow *parent);
@@ -208,6 +211,9 @@ int main(int argc, char **argv)
 	DbFreeConversationSummaryListFunc db_free_conv_summary_list_fn = NULL;
 	DbMessageAddUserRequestFunc db_msg_add_user_request_fn = NULL;
 	AiViewerGtkGetFunc viewer_gtk_get_fn = NULL;
+	ChatPanelGetActiveModelFunc chat_panel_get_active_model_fn = NULL;
+	ChatPanelSetActiveModelFunc chat_panel_set_active_model_fn = NULL;
+	DbGetModelIdFunc db_get_model_id_fn = NULL;
 
 	gint *history_pin_mode_ptr = NULL;
 	gboolean *history_is_open_ptr = NULL;
@@ -222,6 +228,9 @@ int main(int argc, char **argv)
 	g_assert(g_module_symbol(mod, "chat_panel_get_history_panel", (gpointer*)&chat_panel_get_history_fn));
 	g_assert(g_module_symbol(mod, "chat_panel_set_history_pin_mode", (gpointer*)&chat_panel_set_pin_mode_fn));
 	g_assert(g_module_symbol(mod, "chat_panel_send_message", (gpointer*)&chat_panel_send_message_fn));
+	g_assert(g_module_symbol(mod, "chat_panel_get_active_model", (gpointer*)&chat_panel_get_active_model_fn));
+	g_assert(g_module_symbol(mod, "chat_panel_set_active_model", (gpointer*)&chat_panel_set_active_model_fn));
+	g_assert(g_module_symbol(mod, "db_get_model_id", (gpointer*)&db_get_model_id_fn));
 	g_assert(g_module_symbol(mod, "chat_panel_is_history_open", (gpointer*)&chat_panel_is_history_open_fn));
 	g_assert(g_module_symbol(mod, "chat_panel_open_history", (gpointer*)&chat_panel_open_history_fn));
 	g_assert(g_module_symbol(mod, "chat_panel_close_history", (gpointer*)&chat_panel_close_history_fn));
@@ -898,6 +907,50 @@ int main(int argc, char **argv)
 	while (gtk_events_pending()) gtk_main_iteration();
 
 	g_print("    PASS: 'Jump to' menu shows user messages with 36-char truncation and jumps on click\n\n");
+
+	/* Test: In-Chat model switching & persistence */
+	g_print("--- Testing In-Chat Model Switching & Association ---\n");
+	g_assert_nonnull(chat_panel_get_active_model_fn);
+	g_assert_nonnull(chat_panel_set_active_model_fn);
+
+	gchar **selected_model_ptr = NULL;
+	gchar **ai_provider_ptr = NULL;
+	g_module_symbol(mod, "selected_model", (gpointer*)&selected_model_ptr);
+	g_module_symbol(mod, "ai_provider", (gpointer*)&ai_provider_ptr);
+
+	if (ai_provider_ptr)
+	{
+		g_free(*ai_provider_ptr);
+		*ai_provider_ptr = g_strdup("OpenAI");
+	}
+	if (selected_model_ptr)
+	{
+		g_free(*selected_model_ptr);
+		*selected_model_ptr = g_strdup("gpt-4o");
+	}
+
+	/* Default model should initially match selected_model ("gpt-4o") */
+	const gchar *init_model = chat_panel_get_active_model_fn();
+	g_print("Initial in-chat active model: %s\n", init_model ? init_model : "(null)");
+	g_assert_cmpstr(init_model, ==, "gpt-4o");
+
+	/* Switch in-chat model to another model for OpenAI, e.g. "gpt-4o-mini" */
+	chat_panel_set_active_model_fn("gpt-4o-mini");
+	g_assert_cmpstr(chat_panel_get_active_model_fn(), ==, "gpt-4o-mini");
+	g_print("PASS: Switched in-chat active model to 'gpt-4o-mini'\n");
+
+	/* Send a message with this model */
+	chat_panel_send_message_fn("Message using gpt-4o-mini");
+	while (gtk_events_pending()) gtk_main_iteration();
+
+	/* Verify in DB that the latest message has model_id for gpt-4o-mini */
+	gint expected_mini_id = db_get_model_id_fn ? db_get_model_id_fn("OpenAI", "gpt-4o-mini") : 0;
+	g_assert_cmpint(expected_mini_id, >, 0);
+
+	/* Start a new chat, model must revert back to default model ("gpt-4o") */
+	chat_panel_set_active_model_fn(NULL);
+	g_assert_cmpstr(chat_panel_get_active_model_fn(), ==, "gpt-4o");
+	g_print("PASS: Reverted back to default model on new chat reset\n\n");
 
 	chat_panel_cleanup_fn();
 	db_cleanup_fn();

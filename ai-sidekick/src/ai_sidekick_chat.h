@@ -33,6 +33,10 @@ GtkWidget *chat_panel_get_widget(void);
 void chat_panel_append_message(const gchar *text, const gchar *tag_name);
 void chat_panel_send_message(const gchar *message);
 
+/* Model selection */
+const gchar *chat_panel_get_active_model(void);
+void         chat_panel_set_active_model(const gchar *model_name);
+
 /* Panel layout and notebook reparenting */
 void reparent_chat_panel(void);
 

@@ -47,6 +47,11 @@ static GtkWidget *hide_thoughts_chk = NULL;
 static GString *chat_history = NULL;
 static AiSidekickViewer *current_viewer = NULL;
 
+static gchar *chat_active_model = NULL;
+static GtkWidget *chat_model_button = NULL;
+static gchar *active_req_model = NULL;
+static gint active_req_model_id = 0;
+
 static void chat_panel_apply_pin_mode(AIHistoryPinMode mode);
 static void on_history_conversation_selected(gint64 conversation_id, gpointer user_data);
 static void on_history_message_selected(gint64 conversation_id, gint64 message_id, gboolean uncollapse_thoughts, gpointer user_data);
@@ -64,6 +69,8 @@ typedef struct {
 	gchar *ai_id;
 	gchar *message;
 	gchar *timestamp;
+	gchar *model;
+	gint model_id;
 	gint64 created_ts;
 } QueuedRequest;
 
@@ -79,8 +86,12 @@ static guint64 next_seq_id = 1;
 
 static void on_send_button_clicked(GtkButton *button, gpointer user_data);
 static void dispatch_next_queued_request(void);
-static void dispatch_ai_request(guint64 req_id, gint64 conv_id, gint64 db_msg_id, const gchar *message, const gchar *timestamp);
+static void dispatch_ai_request(guint64 req_id, gint64 conv_id, gint64 db_msg_id,
+                                const gchar *message, const gchar *timestamp,
+                                const gchar *model_to_use, gint model_id);
 static void chat_panel_load_active_conversation(void);
+static void update_chat_model_button_tooltip(void);
+static void on_chat_model_button_clicked(GtkButton *btn, gpointer user_data);
 
 GtkWidget *chat_panel_get_widget(void)
 {
@@ -103,8 +114,56 @@ void reparent_chat_panel(void)
 	gtk_widget_grab_focus(ai_chat_panel);
 }
 
+const gchar *chat_panel_get_active_model(void)
+{
+	return (chat_active_model && *chat_active_model) ? chat_active_model : selected_model;
+}
+
+static void update_chat_model_button_tooltip(void)
+{
+	if (!chat_model_button)
+		return;
+
+	const gchar *cur_model = (chat_active_model && *chat_active_model) ?
+	                         chat_active_model : selected_model;
+	if (!cur_model || !*cur_model)
+	{
+		AIProviderConfig *prov = ai_provider_find_by_name(ai_provider);
+		if (prov && prov->selected_model)
+			cur_model = prov->selected_model;
+	}
+
+	if (cur_model && *cur_model)
+	{
+		gchar *combo = ai_sidekick_get_model_combo_name(ai_provider, cur_model);
+		gchar *tip = NULL;
+		if (combo && *combo)
+			tip = g_strdup_printf(_("Model: %s (%s)\nClick to switch model for this chat"), combo, cur_model);
+		else
+			tip = g_strdup_printf(_("Model: %s\nClick to switch model for this chat"), cur_model);
+		gtk_widget_set_tooltip_text(chat_model_button, tip);
+		g_free(combo);
+		g_free(tip);
+	}
+	else
+	{
+		gtk_widget_set_tooltip_text(chat_model_button, _("Click to select model for this chat"));
+	}
+}
+
+void chat_panel_set_active_model(const gchar *model_name)
+{
+	g_free(chat_active_model);
+	chat_active_model = (model_name && *model_name) ? g_strdup(model_name) : NULL;
+	const gchar *cur_model = (chat_active_model && *chat_active_model) ? chat_active_model : selected_model;
+	if (ai_provider && *ai_provider && cur_model && *cur_model)
+		active_model_id = db_get_or_create_model_id(ai_provider, cur_model);
+	update_chat_model_button_tooltip();
+}
+
 void reload_chat_display(void)
 {
+	update_chat_model_button_tooltip();
 	if (current_viewer && current_viewer->apply_theme)
 	{
 		current_viewer->apply_theme(css_theme);
@@ -303,7 +362,9 @@ static void dispatch_next_queued_request(void)
 		}
 	}
 
-	dispatch_ai_request(next_req->id, next_req->conversation_id, next_req->db_msg_id, next_req->message, ai_placeholder_ts);
+	dispatch_ai_request(next_req->id, next_req->conversation_id, next_req->db_msg_id,
+	                    next_req->message, ai_placeholder_ts,
+	                    next_req->model, next_req->model_id);
 
 	g_free(updated_user_ts);
 	g_free(ai_placeholder_ts);
@@ -311,6 +372,7 @@ static void dispatch_next_queued_request(void)
 	g_free(next_req->ai_id);
 	g_free(next_req->message);
 	g_free(next_req->timestamp);
+	g_free(next_req->model);
 	g_free(next_req);
 }
 
@@ -354,17 +416,18 @@ static void on_chat_stream_chunk(const gchar *chunk, gboolean is_done, gboolean 
 				current_viewer->finalize_ai_message(ai_id, final_text, FALSE);
 		}
 
+		gint model_to_record = (active_req_model_id > 0) ? active_req_model_id : active_model_id;
 		gint64 now_ms = g_get_real_time() / 1000;
 		if (active_db_msg_id > 0)
 		{
 			db_message_update_status(active_db_msg_id, AI_MESSAGE_STATUS_COMPLETED);
 			db_message_add_response(active_db_msg_id, active_req_conv_id, AI_ROLE_ASSISTANT,
-			                        final_text, active_model_id, AI_MESSAGE_STATUS_COMPLETED,
+			                        final_text, model_to_record, AI_MESSAGE_STATUS_COMPLETED,
 			                        active_first_token_ts, now_ms);
 		}
 		else
 		{
-			db_message_add(active_req_conv_id, "assistant", final_text, active_model_id);
+			db_message_add(active_req_conv_id, "assistant", final_text, model_to_record);
 		}
 
 		if (active_req_conv_id == active_conversation_id)
@@ -387,6 +450,9 @@ static void on_chat_stream_chunk(const gchar *chunk, gboolean is_done, gboolean 
 		active_db_msg_id = 0;
 		active_req_conv_id = 0;
 		active_first_token_ts = 0;
+		g_free(active_req_model);
+		active_req_model = NULL;
+		active_req_model_id = 0;
 
 		dispatch_next_queued_request();
 		if (history_panel)
@@ -394,6 +460,7 @@ static void on_chat_stream_chunk(const gchar *chunk, gboolean is_done, gboolean 
 	}
 	else if (is_error)
 	{
+		gint model_to_record = (active_req_model_id > 0) ? active_req_model_id : active_model_id;
 		gint64 now_ms = g_get_real_time() / 1000;
 		if (is_aborted)
 		{
@@ -418,12 +485,12 @@ static void on_chat_stream_chunk(const gchar *chunk, gboolean is_done, gboolean 
 				if (active_db_msg_id > 0)
 				{
 					db_message_add_response(active_db_msg_id, active_req_conv_id, AI_ROLE_ASSISTANT,
-					                        aborted_text, active_model_id, AI_MESSAGE_STATUS_CANCELLED,
+					                        aborted_text, model_to_record, AI_MESSAGE_STATUS_CANCELLED,
 					                        active_first_token_ts, now_ms);
 				}
 				else
 				{
-					db_message_add(active_req_conv_id, "assistant", aborted_text, active_model_id);
+					db_message_add(active_req_conv_id, "assistant", aborted_text, model_to_record);
 				}
 				g_free(aborted_text);
 			}
@@ -445,12 +512,12 @@ static void on_chat_stream_chunk(const gchar *chunk, gboolean is_done, gboolean 
 			{
 				db_message_update_status(active_db_msg_id, AI_MESSAGE_STATUS_COMPLETED);
 				db_message_add_response(active_db_msg_id, active_req_conv_id, AI_ROLE_ERROR,
-				                        err_msg, active_model_id, AI_MESSAGE_STATUS_COMPLETED,
+				                        err_msg, model_to_record, AI_MESSAGE_STATUS_COMPLETED,
 				                        active_first_token_ts, now_ms);
 			}
 			else
 			{
-				db_message_add(active_req_conv_id, "error", err_msg, active_model_id);
+				db_message_add(active_req_conv_id, "error", err_msg, model_to_record);
 			}
 		}
 
@@ -465,6 +532,9 @@ static void on_chat_stream_chunk(const gchar *chunk, gboolean is_done, gboolean 
 		active_db_msg_id = 0;
 		active_req_conv_id = 0;
 		active_first_token_ts = 0;
+		g_free(active_req_model);
+		active_req_model = NULL;
+		active_req_model_id = 0;
 
 		dispatch_next_queued_request();
 		if (history_panel)
@@ -472,20 +542,25 @@ static void on_chat_stream_chunk(const gchar *chunk, gboolean is_done, gboolean 
 	}
 }
 
-static void dispatch_ai_request(guint64 req_id, gint64 conv_id, gint64 db_msg_id, const gchar *message, const gchar *timestamp)
+static void dispatch_ai_request(guint64 req_id, gint64 conv_id, gint64 db_msg_id,
+                                const gchar *message, const gchar *timestamp,
+                                const gchar *model_to_use, gint model_id)
 {
 	is_ai_busy = TRUE;
 	active_request_id = req_id;
 	active_req_conv_id = conv_id;
 	active_db_msg_id = db_msg_id;
 	active_first_token_ts = 0;
+	active_req_model_id = model_id;
+	g_free(active_req_model);
+	active_req_model = g_strdup(model_to_use);
 
 	gchar ai_id[32];
 	g_snprintf(ai_id, sizeof(ai_id), "a_%" G_GUINT64_FORMAT, req_id);
 
 	if (active_req_conv_id == active_conversation_id)
 	{
-		gchar *sender_name = db_get_model_display_name(active_model_id);
+		gchar *sender_name = db_get_model_display_name(model_id);
 		if (current_viewer && current_viewer->append_ai_placeholder)
 			current_viewer->append_ai_placeholder(ai_id, timestamp, sender_name ? sender_name : "AI Assistant");
 		g_free(sender_name);
@@ -510,7 +585,7 @@ static void dispatch_ai_request(guint64 req_id, gint64 conv_id, gint64 db_msg_id
 		}
 	}
 
-	ai_send_prompt_stream_with_history(message, history, active_cancellable, on_chat_stream_chunk, GSIZE_TO_POINTER(req_id));
+	ai_send_prompt_stream_with_model(model_to_use, message, history, active_cancellable, on_chat_stream_chunk, GSIZE_TO_POINTER(req_id));
 
 	g_list_free(history);
 	if (all_msgs)
@@ -521,6 +596,18 @@ void chat_panel_send_message(const gchar *message)
 {
 	if (!message || !*message)
 		return;
+
+	const gchar *model_to_use = (chat_active_model && *chat_active_model) ?
+	                            chat_active_model : selected_model;
+	if ((!model_to_use || !*model_to_use) && ai_provider)
+	{
+		AIProviderConfig *p = ai_provider_find_by_name(ai_provider);
+		if (p && p->selected_model)
+			model_to_use = p->selected_model;
+	}
+
+	gint req_model_id = (ai_provider && *ai_provider && model_to_use && *model_to_use) ?
+	                    db_get_or_create_model_id(ai_provider, model_to_use) : active_model_id;
 
 	gchar *norm_message = ai_sidekick_normalize_math_delimiters(message);
 	gint64 now_ms = g_get_real_time() / 1000;
@@ -535,7 +622,7 @@ void chat_panel_send_message(const gchar *message)
 
 	if (!is_ai_busy && (!request_queue || g_queue_is_empty(request_queue)))
 	{
-		gint64 db_id = db_message_add_user_request(active_conversation_id, norm_message, active_model_id, AI_MESSAGE_STATUS_SENT);
+		gint64 db_id = db_message_add_user_request(active_conversation_id, norm_message, req_model_id, AI_MESSAGE_STATUS_SENT);
 		guint64 req_id = (guint64)db_id;
 		gchar user_id[32], ai_id[32];
 		g_snprintf(user_id, sizeof(user_id), "u_%" G_GUINT64_FORMAT, req_id);
@@ -544,11 +631,11 @@ void chat_panel_send_message(const gchar *message)
 		if (current_viewer && current_viewer->append_user_message)
 			current_viewer->append_user_message(user_id, norm_message, FALSE, timestamp);
 
-		dispatch_ai_request(req_id, active_conversation_id, db_id, norm_message, timestamp);
+		dispatch_ai_request(req_id, active_conversation_id, db_id, norm_message, timestamp, model_to_use, req_model_id);
 	}
 	else
 	{
-		gint64 db_id = db_message_add_user_request(active_conversation_id, norm_message, active_model_id, AI_MESSAGE_STATUS_QUEUED);
+		gint64 db_id = db_message_add_user_request(active_conversation_id, norm_message, req_model_id, AI_MESSAGE_STATUS_QUEUED);
 		guint64 req_id = (guint64)db_id;
 		gchar user_id[32], ai_id[32];
 		g_snprintf(user_id, sizeof(user_id), "u_%" G_GUINT64_FORMAT, req_id);
@@ -565,6 +652,8 @@ void chat_panel_send_message(const gchar *message)
 		req->ai_id = g_strdup(ai_id);
 		req->message = g_strdup(norm_message);
 		req->timestamp = g_strdup(timestamp);
+		req->model = g_strdup(model_to_use);
+		req->model_id = req_model_id;
 		req->created_ts = now_ms;
 		g_queue_push_tail(request_queue, req);
 
@@ -589,16 +678,20 @@ void chat_panel_append_message(const gchar *text, const gchar *tag_name)
 	            ((g_strcmp0(tag_name, "error-message") == 0) ? AI_ROLE_ERROR : AI_ROLE_USER);
 	gchar *timestamp = ai_sidekick_format_message_timestamp(role, now_ms, 0);
 
+	const gchar *cur_model = (chat_active_model && *chat_active_model) ? chat_active_model : selected_model;
+	gint cur_model_id = (ai_provider && *ai_provider && cur_model && *cur_model) ?
+	                    db_get_or_create_model_id(ai_provider, cur_model) : active_model_id;
+
 	guint64 req_id = next_seq_id++;
 	gchar id_str[32];
 	g_snprintf(id_str, sizeof(id_str), "msg_%" G_GUINT64_FORMAT, req_id);
 
 	if (g_strcmp0(tag_name, "ai-message") == 0)
 	{
-		db_message_add(active_session_id, "assistant", text, active_model_id);
+		db_message_add(active_session_id, "assistant", text, cur_model_id);
 		if (current_viewer)
 		{
-			gchar *sender_name = db_get_model_display_name(active_model_id);
+			gchar *sender_name = db_get_model_display_name(cur_model_id);
 			if (current_viewer->append_ai_placeholder)
 				current_viewer->append_ai_placeholder(id_str, timestamp, sender_name ? sender_name : "AI Assistant");
 			g_free(sender_name);
@@ -608,7 +701,7 @@ void chat_panel_append_message(const gchar *text, const gchar *tag_name)
 	}
 	else if (g_strcmp0(tag_name, "error-message") == 0)
 	{
-		db_message_add(active_session_id, "error", text, active_model_id);
+		db_message_add(active_session_id, "error", text, cur_model_id);
 		if (current_viewer)
 		{
 			if (current_viewer->append_ai_placeholder)
@@ -619,7 +712,7 @@ void chat_panel_append_message(const gchar *text, const gchar *tag_name)
 	}
 	else
 	{
-		db_message_add(active_session_id, "user", text, active_model_id);
+		db_message_add(active_session_id, "user", text, cur_model_id);
 		if (current_viewer && current_viewer->append_user_message)
 			current_viewer->append_user_message(id_str, text, FALSE, timestamp);
 	}
@@ -719,9 +812,12 @@ static void chat_panel_load_active_conversation(void)
 		current_viewer->clear();
 
 	GList *messages = db_message_list_by_conversation(active_conversation_id);
+	gint conv_last_model_id = 0;
 	for (GList *iter = messages; iter != NULL; iter = iter->next)
 	{
 		AIMessageInfo *msg = (AIMessageInfo *)iter->data;
+		if (msg->ai_model_id > 0)
+			conv_last_model_id = msg->ai_model_id;
 		gchar id_str[32];
 		g_snprintf(id_str, sizeof(id_str), "msg_%" G_GINT64_FORMAT, msg->id);
 
@@ -757,6 +853,28 @@ static void chat_panel_load_active_conversation(void)
 			next_seq_id = (guint64)msg->id + 1;
 	}
 	db_free_message_list(messages);
+
+	/* Restore active model used in this conversation, or revert to default */
+	if (conv_last_model_id > 0)
+	{
+		AIModelInfo *minfo = db_get_model_by_id(conv_last_model_id);
+		if (minfo)
+		{
+			if (g_strcmp0(minfo->provider, ai_provider) == 0)
+				chat_panel_set_active_model(minfo->model_name);
+			else
+				chat_panel_set_active_model(NULL);
+			db_free_model_info(minfo);
+		}
+		else
+		{
+			chat_panel_set_active_model(NULL);
+		}
+	}
+	else
+	{
+		chat_panel_set_active_model(NULL);
+	}
 
 	/* Ensure next_seq_id is odd for next user request */
 	if ((next_seq_id % 2) == 0)
@@ -809,6 +927,7 @@ static void on_new_chat_clicked(GtkButton *btn, gpointer user_data)
 					g_free(req->ai_id);
 					g_free(req->message);
 					g_free(req->timestamp);
+					g_free(req->model);
 					g_free(req);
 				}
 			}
@@ -820,6 +939,9 @@ static void on_new_chat_clicked(GtkButton *btn, gpointer user_data)
 	active_conversation_id = db_conversation_create("New Conversation");
 	active_session_id = active_conversation_id;
 	db_set_active_conversation_id(active_conversation_id);
+
+	/* Revert model back to default for new chat */
+	chat_panel_set_active_model(NULL);
 
 	/* Clear current viewer UI */
 	if (current_viewer && current_viewer->clear)
@@ -1667,6 +1789,104 @@ void chat_panel_set_history_pin_mode(gint mode)
 		chat_panel_apply_pin_mode((AIHistoryPinMode)mode);
 }
 
+static GList *chat_get_available_models(AIProviderConfig *prov, gboolean *out_needs_free)
+{
+	*out_needs_free = FALSE;
+	if (prov)
+	{
+		if (prov->allowed_models)
+			return prov->allowed_models;
+		if (prov->models)
+			return prov->models;
+		*out_needs_free = TRUE;
+		return ai_provider_get_default_models(prov->type);
+	}
+	*out_needs_free = TRUE;
+	return ai_provider_get_default_models(NULL);
+}
+
+static void on_chat_model_selected(GtkMenuItem *item, gpointer user_data)
+{
+	if (!gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(item)))
+		return;
+
+	const gchar *model_name = (const gchar *)user_data;
+	chat_panel_set_active_model(model_name);
+}
+
+static void on_chat_model_button_clicked(GtkButton *btn, gpointer user_data)
+{
+	(void)user_data;
+	AIProviderConfig *prov = ai_provider_find_by_name(ai_provider);
+
+	gboolean needs_free = FALSE;
+	GList *models = chat_get_available_models(prov, &needs_free);
+
+	GtkWidget *menu = gtk_menu_new();
+	GSList *group = NULL;
+
+	const gchar *current_model = (chat_active_model && *chat_active_model) ?
+	                             chat_active_model : selected_model;
+	if ((!current_model || !*current_model) && prov && prov->selected_model)
+		current_model = prov->selected_model;
+	if ((!current_model || !*current_model) && models)
+		current_model = (const gchar *)models->data;
+
+	if (!models)
+	{
+		GtkWidget *item = gtk_menu_item_new_with_label(_("No models available"));
+		gtk_widget_set_sensitive(item, FALSE);
+		gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+	}
+	else
+	{
+		for (GList *l = models; l != NULL; l = l->next)
+		{
+			const gchar *m = (const gchar *)l->data;
+			if (!m || !*m)
+				continue;
+
+			const gchar *alias = prov ? ai_provider_get_model_alias(prov, m) : NULL;
+			gchar *label_str = NULL;
+			if (alias && *alias)
+				label_str = g_strdup_printf("%s (%s)", alias, m);
+			else
+				label_str = g_strdup(m);
+
+			GtkWidget *item = gtk_radio_menu_item_new_with_label(group, label_str);
+			group = gtk_radio_menu_item_get_group(GTK_RADIO_MENU_ITEM(item));
+
+			gboolean is_current = (g_strcmp0(m, current_model) == 0);
+			if (is_current)
+			{
+				gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(item), TRUE);
+				GtkWidget *lbl = gtk_bin_get_child(GTK_BIN(item));
+				if (GTK_IS_LABEL(lbl))
+				{
+					gchar *esc = g_markup_escape_text(label_str, -1);
+					gchar *bold_markup = g_strdup_printf("<b>%s</b>", esc);
+					gtk_label_set_markup(GTK_LABEL(lbl), bold_markup);
+					g_free(bold_markup);
+					g_free(esc);
+				}
+			}
+
+			g_free(label_str);
+
+			g_signal_connect_data(item, "activate", G_CALLBACK(on_chat_model_selected),
+			                      g_strdup(m), (GClosureNotify)g_free, 0);
+			gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+		}
+	}
+
+	if (needs_free)
+		g_list_free_full(models, g_free);
+
+	gtk_widget_show_all(menu);
+	gtk_menu_popup_at_widget(GTK_MENU(menu), GTK_WIDGET(btn),
+	                         GDK_GRAVITY_SOUTH_WEST, GDK_GRAVITY_NORTH_WEST, NULL);
+}
+
 GtkWidget *chat_panel_create(void)
 {
 	root_container = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
@@ -1769,6 +1989,16 @@ GtkWidget *chat_panel_create(void)
 
 	gtk_container_add(GTK_CONTAINER(chat_input_scroll), chat_input_textview);
 
+	GtkWidget *action_vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+	gtk_widget_set_valign(action_vbox, GTK_ALIGN_END);
+
+	chat_model_button = gtk_button_new();
+	GtkWidget *model_icon = gtk_image_new_from_icon_name("system-run-symbolic", GTK_ICON_SIZE_BUTTON);
+	gtk_button_set_image(GTK_BUTTON(chat_model_button), model_icon);
+	gtk_widget_set_valign(chat_model_button, GTK_ALIGN_END);
+	g_signal_connect(chat_model_button, "clicked", G_CALLBACK(on_chat_model_button_clicked), NULL);
+	update_chat_model_button_tooltip();
+
 	GtkWidget *send_button = gtk_button_new();
 	GtkWidget *send_icon = gtk_image_new_from_icon_name("mail-send-symbolic", GTK_ICON_SIZE_BUTTON);
 	gtk_button_set_image(GTK_BUTTON(send_button), send_icon);
@@ -1776,8 +2006,11 @@ GtkWidget *chat_panel_create(void)
 	gtk_widget_set_valign(send_button, GTK_ALIGN_END);
 	g_signal_connect(send_button, "clicked", G_CALLBACK(on_send_button_clicked), NULL);
 
+	gtk_box_pack_start(GTK_BOX(action_vbox), chat_model_button, FALSE, FALSE, 0);
+	gtk_box_pack_start(GTK_BOX(action_vbox), send_button, FALSE, FALSE, 0);
+
 	gtk_box_pack_start(GTK_BOX(input_hbox), chat_input_scroll, TRUE, TRUE, 0);
-	gtk_box_pack_start(GTK_BOX(input_hbox), send_button, FALSE, FALSE, 0);
+	gtk_box_pack_start(GTK_BOX(input_hbox), action_vbox, FALSE, FALSE, 0);
 	gtk_box_pack_start(GTK_BOX(chat_vbox), input_hbox, FALSE, FALSE, 0);
 
 	gtk_widget_show_all(chat_vbox);
@@ -1832,6 +2065,7 @@ void chat_panel_cleanup(void)
 				g_free(req->ai_id);
 				g_free(req->message);
 				g_free(req->timestamp);
+				g_free(req->model);
 				g_free(req);
 			}
 		}
@@ -1840,6 +2074,13 @@ void chat_panel_cleanup(void)
 	}
 
 	is_ai_busy = FALSE;
+
+	g_free(chat_active_model);
+	chat_active_model = NULL;
+	g_free(active_req_model);
+	active_req_model = NULL;
+	active_req_model_id = 0;
+	chat_model_button = NULL;
 
 	if (current_viewer && current_viewer->destroy)
 		current_viewer->destroy();

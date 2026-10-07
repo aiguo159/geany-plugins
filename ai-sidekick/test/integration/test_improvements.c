@@ -109,6 +109,7 @@ int main(int argc, char *argv[])
 
 	const char *paths[] = {
 		g_getenv("AI_SIDEKICK_SO"),
+		"/home/afei/osx/geany-ex/bld-geany-plugins/ai-sidekick/src/.libs/ai_sidekick.so",
 		"/opt/lib/geany/ai_sidekick.so",
 		"../src/.libs/ai_sidekick.so",
 		"src/.libs/ai_sidekick.so",
@@ -199,6 +200,12 @@ int main(int argc, char *argv[])
 	g_print("Has 'Fonts & Sizes' in UI: %d\n", has_fonts_frame);
 	g_assert(has_fonts_frame);
 	g_print("PASS: 'Fonts & Sizes' frame is present in UI!\n");
+
+	/* Verify "Default model:" label is present in UI */
+	gboolean has_default_model_label = find_widget_by_text(cfg_widget, "Default model:");
+	g_print("Has 'Default model:' in UI: %d\n", has_default_model_label);
+	g_assert(has_default_model_label);
+	g_print("PASS: 'Default model:' label is present in Preferences dialog!\n");
 
 	GtkWidget *model_btn = find_child_by_type(cfg_widget, GTK_TYPE_TOGGLE_BUTTON);
 	g_assert(model_btn != NULL);

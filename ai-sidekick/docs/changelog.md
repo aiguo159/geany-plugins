@@ -21,6 +21,24 @@ All notable changes, feature additions, and key bug fixes for the AI-Sidekick Ge
     - Configuration KeyFile: Serializes and loads `model_aliases` under each `[provider_<name>]` group in `ai-sidekick.conf`.
   - **Automated Test Coverage**:
     - Added comprehensive unit tests in `test_db_sessions.c` and integration tests in `test_multi_provider_management.c` verifying combo name assignment, fallback behavior, persistence round-trips, and provider rename consistency.
+- **In-Chat Model Switching & Default Model Configuration (Feature 2)**:
+  - **Default Model Setting in Preferences**:
+    - Renamed the `'Model:'` configuration label in the Preferences dialog to `'Default model:'` to clarify that it sets the baseline model for new conversations.
+  - **In-Chat Model Selector Button**:
+    - Added a dedicated model selection button stacked vertically on top of the 'Send' button in the chat input area with dynamic tooltip feedback showing the current active model and combo alias.
+  - **Interactive Drop-Down Menu with Current Model Highlight**:
+    - Clicking the button pops up a menu listing all available models for the current provider (displaying custom aliases when configured).
+    - The active model is distinctly highlighted using a checked radio indicator and bold text styling.
+  - **Session-Sticky Model Selection**:
+    - Selecting a model applies it from then on to all new messages sent in that chat conversation.
+    - Switching between conversations restores the last active model used for that conversation.
+  - **Automatic Revert on New Chat**:
+    - Starting a new conversation automatically reverts the model back to the configured provider default model, while still allowing the user to select any available model at any point.
+  - **Model ID Association in Requests and Database**:
+    - Dispatches streaming and synchronous AI requests using the explicitly selected model.
+    - Accurately associates and records the corresponding `ai_model_id` in SQLite for both user prompts and assistant responses.
+  - **Automated Test Coverage**:
+    - Added integration tests in `test_chat_history.c` and `test_improvements.c` verifying UI label renaming, in-chat model switching, message dispatch, database recording, and automatic reversion on new chat creation.
 
 ---
 

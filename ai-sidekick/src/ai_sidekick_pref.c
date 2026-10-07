@@ -1771,7 +1771,7 @@ GtkWidget *plugin_configure(GtkDialog *dialog)
 	g_signal_connect(config_widgets.manage_button, "clicked", G_CALLBACK(on_manage_button_clicked), NULL);
 	g_signal_connect(config_widgets.provider_combo, "changed", G_CALLBACK(on_provider_changed), NULL);
 
-	GtkWidget *model_label = gtk_label_new(_("Model:"));
+	GtkWidget *model_label = gtk_label_new(_("Default model:"));
 	gtk_widget_set_halign(model_label, GTK_ALIGN_START);
 	config_widgets.model_selector = model_selector_new();
 
