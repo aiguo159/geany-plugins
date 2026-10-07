@@ -24,6 +24,24 @@ All notable changes, feature additions, and key bug fixes for the AI-Sidekick Ge
     - Instantly switches to the newly branched conversation and refreshes the message viewer.
   - **Branching Unit Test Suite**:
     - Added `test_branching.c` verifying $O(1)$ zero message copying, title formatting, divergence, multi-level nested branching, and soft-delete safety.
+- **Chat Branching (Stage 2: In-Message Branch Marker, Hub & History Tree Display)**:
+  - **In-Message Branch Action Button & Dynamic Badge**:
+    - Each message header row (both user messages and assistant responses) includes a `⑂ Branch` button.
+    - If branch(es) exist from that turn, the button displays a dynamic count badge (e.g. `⑂ Branch (1)`, `⑂ Branch (2)`).
+    - Maintains strict turn-pair symmetry: branching from either a user prompt or its associated AI response targets the same turn and shows identical branch counts.
+  - **Bidirectional Branch Switching Hub**:
+    - Clicking the in-message branch button displays a pop-out menu with:
+      - `🌿 Branch from this turn`: forks the conversation directly from this turn.
+      - Dynamic list of alternative branch targets available at this turn point:
+        - `↰ Parent: <Parent Title>` (when active conversation is a branch and parent is not deleted).
+        - `↳ Branch: <Child/Sibling Title>` (for all active sibling and child branches at this turn).
+      - Clicking any target instantly switches the active conversation to that branch and refreshes the message viewer.
+  - **History Panel Tree Indentation & Branch Tagging**:
+    - Branched conversations in the History panel are visually presented with tree hierarchy prefix `  ↳ <Title>`.
+    - Subtitle reflects branch status with `↳ branch` indicator alongside message count and relative timestamp.
+    - Inline renaming in the History panel automatically sanitizes and preserves branch prefixes.
+  - **Expanded Unit Test Verification**:
+    - Augmented `test_branching.c` to test in-message target discovery, badge counts across parent and child branches, turn-pair symmetry, and parent exclusion upon soft deletion.
 
 ---
 

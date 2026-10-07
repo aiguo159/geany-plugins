@@ -1047,6 +1047,8 @@ static void on_branch_turn_activated(GtkMenuItem *item, gpointer user_data)
 	gint64 msg_id = 0;
 	if (g_str_has_prefix(id_str, "msg_"))
 		msg_id = g_ascii_strtoll(id_str + 4, NULL, 10);
+	else if (g_str_has_prefix(id_str, "u_") || g_str_has_prefix(id_str, "a_"))
+		msg_id = g_ascii_strtoll(id_str + 2, NULL, 10);
 	else
 		msg_id = g_ascii_strtoll(id_str, NULL, 10);
 
@@ -1055,6 +1057,8 @@ static void on_branch_turn_activated(GtkMenuItem *item, gpointer user_data)
 	if (new_conv_id > 0)
 	{
 		db_set_active_conversation_id(new_conv_id);
+		active_conversation_id = new_conv_id;
+		active_session_id = new_conv_id;
 		chat_panel_load_active_conversation();
 		if (history_panel)
 		{
@@ -1062,6 +1066,128 @@ static void on_branch_turn_activated(GtkMenuItem *item, gpointer user_data)
 			ai_sidekick_history_panel_set_active_conversation(history_panel, new_conv_id);
 		}
 	}
+}
+
+static void on_in_message_branch_activated(GtkMenuItem *item, gpointer user_data)
+{
+	(void)item;
+	gint64 turn_end_id = GPOINTER_TO_INT(user_data);
+	if (active_conversation_id <= 0 || turn_end_id <= 0)
+		return;
+
+	gint64 new_conv_id = db_conversation_branch(active_conversation_id, turn_end_id, NULL);
+	if (new_conv_id > 0)
+	{
+		db_set_active_conversation_id(new_conv_id);
+		active_conversation_id = new_conv_id;
+		active_session_id = new_conv_id;
+		chat_panel_load_active_conversation();
+		if (history_panel)
+		{
+			ai_sidekick_history_panel_refresh(history_panel);
+			ai_sidekick_history_panel_set_active_conversation(history_panel, new_conv_id);
+		}
+	}
+}
+
+static void on_in_message_switch_activated(GtkMenuItem *item, gpointer user_data)
+{
+	(void)item;
+	gint64 target_conv_id = GPOINTER_TO_INT(user_data);
+	if (target_conv_id > 0 && target_conv_id != active_conversation_id)
+	{
+		db_set_active_conversation_id(target_conv_id);
+		active_conversation_id = target_conv_id;
+		active_session_id = target_conv_id;
+		chat_panel_load_active_conversation();
+		if (history_panel)
+		{
+			ai_sidekick_history_panel_refresh(history_panel);
+			ai_sidekick_history_panel_set_active_conversation(history_panel, target_conv_id);
+		}
+	}
+}
+
+gint ai_sidekick_chat_get_message_branch_count(const gchar *id_str)
+{
+	if (!id_str || !*id_str)
+		return 0;
+
+	gint64 msg_id = 0;
+	if (g_str_has_prefix(id_str, "msg_"))
+		msg_id = g_ascii_strtoll(id_str + 4, NULL, 10);
+	else if (g_str_has_prefix(id_str, "u_") || g_str_has_prefix(id_str, "a_"))
+		msg_id = g_ascii_strtoll(id_str + 2, NULL, 10);
+	else
+		msg_id = g_ascii_strtoll(id_str, NULL, 10);
+
+	if (msg_id <= 0)
+		return 0;
+
+	return db_message_get_branch_count(msg_id, active_conversation_id);
+}
+
+void ai_sidekick_chat_show_message_branch_menu(GtkWidget *anchor_btn, const gchar *id_str)
+{
+	if (!anchor_btn || !id_str || !*id_str)
+		return;
+
+	gint64 msg_id = 0;
+	if (g_str_has_prefix(id_str, "msg_"))
+		msg_id = g_ascii_strtoll(id_str + 4, NULL, 10);
+	else if (g_str_has_prefix(id_str, "u_") || g_str_has_prefix(id_str, "a_"))
+		msg_id = g_ascii_strtoll(id_str + 2, NULL, 10);
+	else
+		msg_id = g_ascii_strtoll(id_str, NULL, 10);
+
+	if (msg_id <= 0)
+		return;
+
+	gint64 turn_end_id = db_message_get_turn_end_id(msg_id);
+	if (turn_end_id <= 0)
+		turn_end_id = msg_id;
+
+	GtkWidget *menu = gtk_menu_new();
+
+	/* Top command: 🌿 Branch from this turn */
+	GtkWidget *branch_item = gtk_menu_item_new_with_label(_("🌿 Branch from this turn"));
+	gtk_widget_set_tooltip_text(branch_item, _("Create a new branch starting from this turn"));
+	g_signal_connect_data(branch_item, "activate", G_CALLBACK(on_in_message_branch_activated),
+	                      GINT_TO_POINTER(turn_end_id), NULL, 0);
+	gtk_menu_shell_append(GTK_MENU_SHELL(menu), branch_item);
+
+	/* Switch branches list (parent if exists, child branches, excluding active conversation) */
+	GList *targets = db_conversation_get_branch_targets(turn_end_id, active_conversation_id);
+	if (targets)
+	{
+		GtkWidget *sep = gtk_separator_menu_item_new();
+		gtk_menu_shell_append(GTK_MENU_SHELL(menu), sep);
+
+		for (GList *l = targets; l != NULL; l = l->next)
+		{
+			AIConversationBranchTarget *t = (AIConversationBranchTarget *)l->data;
+			if (!t)
+				continue;
+
+			gchar *label = NULL;
+			if (t->is_parent)
+				label = g_strdup_printf(_("↰ Parent: %s"), t->title ? t->title : _("Original"));
+			else
+				label = g_strdup_printf(_("↳ Branch: %s"), t->title ? t->title : _("Branch"));
+
+			GtkWidget *target_item = gtk_menu_item_new_with_label(label);
+			g_free(label);
+
+			g_signal_connect_data(target_item, "activate", G_CALLBACK(on_in_message_switch_activated),
+			                      GINT_TO_POINTER(t->id), NULL, 0);
+			gtk_menu_shell_append(GTK_MENU_SHELL(menu), target_item);
+		}
+		db_free_branch_targets(targets);
+	}
+
+	gtk_widget_show_all(menu);
+	gtk_menu_popup_at_widget(GTK_MENU(menu), anchor_btn,
+	                         GDK_GRAVITY_SOUTH_WEST, GDK_GRAVITY_NORTH_WEST, NULL);
 }
 
 static void on_branch_clicked(GtkButton *btn, gpointer user_data)

@@ -534,11 +534,29 @@ void ai_sidekick_history_panel_refresh(AIHistoryPanel *panel)
 		count++;
 
 		gchar *rel_time = format_relative_time(s->first_message_ts);
-		gchar *subtitle = g_strdup_printf("%u %s • %s",
-		                                  s->message_count,
-		                                  (s->message_count == 1) ? _("msg") : _("msgs"),
-		                                  rel_time);
+		gchar *subtitle = NULL;
+		if (s->parent_conversation_id > 0)
+		{
+			subtitle = g_strdup_printf("%u %s • %s • %s",
+			                                  s->message_count,
+			                                  (s->message_count == 1) ? _("msg") : _("msgs"),
+			                                  _("branch"),
+			                                  rel_time);
+		}
+		else
+		{
+			subtitle = g_strdup_printf("%u %s • %s",
+			                                  s->message_count,
+			                                  (s->message_count == 1) ? _("msg") : _("msgs"),
+			                                  rel_time);
+		}
 		g_free(rel_time);
+
+		gchar *display_title = NULL;
+		if (s->parent_conversation_id > 0)
+			display_title = g_strdup_printf("  ↳ %s", s->title ? s->title : _("New Conversation"));
+		else
+			display_title = g_strdup(s->title ? s->title : _("New Conversation"));
 
 		gint weight = (s->id == panel->active_conversation_id) ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL;
 
@@ -546,12 +564,13 @@ void ai_sidekick_history_panel_refresh(AIHistoryPanel *panel)
 		gtk_list_store_append(panel->store, &titer);
 		gtk_list_store_set(panel->store, &titer,
 		                   COL_ID, s->id,
-		                   COL_TITLE, s->title ? s->title : _("New Conversation"),
+		                   COL_TITLE, display_title,
 		                   COL_SUBTITLE, subtitle,
 		                   COL_FIRST_MSG, s->first_user_message ? s->first_user_message : "",
 		                   COL_WEIGHT, weight,
 		                   COL_UPDATED_AT, s->updated_at,
 		                   -1);
+		g_free(display_title);
 		g_free(subtitle);
 	}
 	db_free_conversation_summary_list(summaries);
@@ -960,10 +979,15 @@ static void on_title_edited(GtkCellRendererText *renderer, gchar *path_str, gcha
 		gtk_tree_model_get(GTK_TREE_MODEL(panel->store), &child_iter, COL_ID, &conv_id, -1);
 
 		gchar *trimmed = g_strstrip(g_strdup(new_text ? new_text : ""));
+		if (g_str_has_prefix(trimmed, "↳ "))
+			trimmed = g_strstrip(trimmed + strlen("↳ "));
+		else if (g_str_has_prefix(trimmed, "↳"))
+			trimmed = g_strstrip(trimmed + strlen("↳"));
+
 		if (*trimmed && conv_id > 0)
 		{
 			db_conversation_update_title(conv_id, trimmed);
-			gtk_list_store_set(panel->store, &child_iter, COL_TITLE, trimmed, -1);
+			ai_sidekick_history_panel_refresh(panel);
 		}
 		g_free(trimmed);
 	}

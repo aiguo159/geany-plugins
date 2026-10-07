@@ -137,6 +137,16 @@ gint64 db_get_active_conversation_id(void);
 void db_set_active_conversation_id(gint64 conversation_id);
 
 /* Conversation Branching */
+typedef struct {
+	gint64 id;
+	gchar *title;
+	gboolean is_parent;
+} AIConversationBranchTarget;
+
+void db_free_branch_target(AIConversationBranchTarget *target);
+void db_free_branch_targets(GList *targets);
+GList *db_conversation_get_branch_targets(gint64 msg_id, gint64 current_conv_id);
+gint db_message_get_branch_count(gint64 msg_id, gint64 current_conv_id);
 gint64 db_conversation_branch(gint64 parent_id, gint64 branch_message_id, const gchar *custom_title);
 gchar *db_conversation_generate_branch_title(gint64 parent_id);
 gboolean db_conversation_is_branch(gint64 conversation_id);

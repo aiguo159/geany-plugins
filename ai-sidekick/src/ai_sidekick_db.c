@@ -983,6 +983,123 @@ gint64 db_conversation_get_branch_point(gint64 conversation_id)
 	return bpt;
 }
 
+void db_free_branch_target(AIConversationBranchTarget *target)
+{
+	if (!target)
+		return;
+	g_free(target->title);
+	g_free(target);
+}
+
+void db_free_branch_targets(GList *targets)
+{
+	g_list_free_full(targets, (GDestroyNotify)db_free_branch_target);
+}
+
+GList *db_conversation_get_branch_targets(gint64 msg_id, gint64 current_conv_id)
+{
+	if ((!db_handle && !db_init()) || msg_id <= 0)
+		return NULL;
+
+	gint64 turn_end_id = db_message_get_turn_end_id(msg_id);
+	if (turn_end_id <= 0)
+		turn_end_id = msg_id;
+
+	/* 1. Find conversation where turn_end_id originally occurred */
+	gint64 orig_conv_id = 0;
+	sqlite3_stmt *stmt = NULL;
+	const char *sql_orig = "SELECT conversation_id FROM messages WHERE id = ?;";
+	if (sqlite3_prepare_v2(db_handle, sql_orig, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		sqlite3_bind_int64(stmt, 1, turn_end_id);
+		if (sqlite3_step(stmt) == SQLITE_ROW)
+			orig_conv_id = sqlite3_column_int64(stmt, 0);
+		sqlite3_finalize(stmt);
+	}
+	if (orig_conv_id <= 0)
+		return NULL;
+
+	GList *targets = NULL;
+
+	/* 2. Check if current_conv_id diverged from orig_conv_id at turn_end_id (directly or via ancestor) */
+	gboolean can_switch_to_parent = FALSE;
+	if (current_conv_id > 0 && current_conv_id != orig_conv_id)
+	{
+		const char *sql_check_anc =
+			"WITH RECURSIVE ancestors(conv_id, parent_id, branch_msg) AS (\n"
+			"    SELECT id, parent_conversation_id, branch_message_id FROM conversations WHERE id = ?\n"
+			"    UNION ALL\n"
+			"    SELECT c.id, c.parent_conversation_id, c.branch_message_id FROM conversations c\n"
+			"    JOIN ancestors a ON c.id = a.parent_id\n"
+			")\n"
+			"SELECT 1 FROM ancestors WHERE parent_id = ? AND branch_msg = ? LIMIT 1;";
+		if (sqlite3_prepare_v2(db_handle, sql_check_anc, -1, &stmt, NULL) == SQLITE_OK)
+		{
+			sqlite3_bind_int64(stmt, 1, current_conv_id);
+			sqlite3_bind_int64(stmt, 2, orig_conv_id);
+			sqlite3_bind_int64(stmt, 3, turn_end_id);
+			if (sqlite3_step(stmt) == SQLITE_ROW)
+				can_switch_to_parent = TRUE;
+			sqlite3_finalize(stmt);
+		}
+	}
+
+	if (can_switch_to_parent)
+	{
+		/* Fetch parent conversation if active (is_deleted = 0) */
+		const char *sql_parent = "SELECT id, title FROM conversations WHERE id = ? AND is_deleted = 0;";
+		if (sqlite3_prepare_v2(db_handle, sql_parent, -1, &stmt, NULL) == SQLITE_OK)
+		{
+			sqlite3_bind_int64(stmt, 1, orig_conv_id);
+			if (sqlite3_step(stmt) == SQLITE_ROW)
+			{
+				AIConversationBranchTarget *t = g_new0(AIConversationBranchTarget, 1);
+				t->id = sqlite3_column_int64(stmt, 0);
+				const gchar *txt = (const gchar *)sqlite3_column_text(stmt, 1);
+				t->title = g_strdup(txt ? txt : "Original Conversation");
+				t->is_parent = TRUE;
+				targets = g_list_append(targets, t);
+			}
+			sqlite3_finalize(stmt);
+		}
+	}
+
+	/* 3. Find active child branches that diverged at (orig_conv_id, turn_end_id) */
+	const char *sql_children =
+		"SELECT id, title FROM conversations\n"
+		"WHERE parent_conversation_id = ? AND branch_message_id = ? AND is_deleted = 0 AND id != ?\n"
+		"ORDER BY id ASC;";
+	if (sqlite3_prepare_v2(db_handle, sql_children, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		sqlite3_bind_int64(stmt, 1, orig_conv_id);
+		sqlite3_bind_int64(stmt, 2, turn_end_id);
+		sqlite3_bind_int64(stmt, 3, current_conv_id);
+		while (sqlite3_step(stmt) == SQLITE_ROW)
+		{
+			AIConversationBranchTarget *t = g_new0(AIConversationBranchTarget, 1);
+			t->id = sqlite3_column_int64(stmt, 0);
+			const gchar *txt = (const gchar *)sqlite3_column_text(stmt, 1);
+			t->title = g_strdup(txt ? txt : "Branched Conversation");
+			t->is_parent = FALSE;
+			targets = g_list_append(targets, t);
+		}
+		sqlite3_finalize(stmt);
+	}
+
+	return targets;
+}
+
+gint db_message_get_branch_count(gint64 msg_id, gint64 current_conv_id)
+{
+	GList *targets = db_conversation_get_branch_targets(msg_id, current_conv_id);
+	if (!targets)
+		return 0;
+
+	gint count = (gint)g_list_length(targets);
+	db_free_branch_targets(targets);
+	return count;
+}
+
 void db_free_conversation_info(AIConversationInfo *info)
 {
 	if (!info)

@@ -205,8 +205,71 @@ int main(void)
 	db_free_message_list(b3_msgs);
 	g_print("   PASS: Multi-level ancestor chain traversal successfully loaded all 8 messages\n\n");
 
-	/* 7. Soft Deletion Safety */
-	g_print("7. Testing Soft Deletion Safety...\n");
+	/* 7. Phase 2: In-Message Branch Targets & Dynamic Badge Counts */
+	g_print("7. Testing Phase 2 Branch Targets & Dynamic Badge Counts...\n");
+
+	/* Turn 1 in Root: No branches ever diverged from Turn 1 -> count = 0 */
+	gint count_t1_root = db_message_get_branch_count(m1, conv_root);
+	g_assert_cmpint(count_t1_root, ==, 0);
+	GList *targets_t1 = db_conversation_get_branch_targets(m1, conv_root);
+	g_assert_null(targets_t1);
+
+	/* Turn 2 in Root: Branch 1 and Branch 2 diverged from Turn 2 -> count = 2 */
+	gint count_t2_root = db_message_get_branch_count(m3, conv_root);
+	g_assert_cmpint(count_t2_root, ==, 2);
+	/* Verify Turn-pair symmetry: m3 (user) and m4 (assistant) give identical counts and targets */
+	gint count_t2_root_resp = db_message_get_branch_count(m4, conv_root);
+	g_assert_cmpint(count_t2_root_resp, ==, 2);
+
+	GList *targets_t2_root = db_conversation_get_branch_targets(m4, conv_root);
+	g_assert_cmpuint(g_list_length(targets_t2_root), ==, 2);
+	AIConversationBranchTarget *t0 = (AIConversationBranchTarget *)targets_t2_root->data;
+	AIConversationBranchTarget *t1 = (AIConversationBranchTarget *)targets_t2_root->next->data;
+	g_assert_cmpint(t0->id, ==, branch1);
+	g_assert_false(t0->is_parent);
+	g_assert_cmpint(t1->id, ==, branch2);
+	g_assert_false(t1->is_parent);
+	db_free_branch_targets(targets_t2_root);
+	g_print("   PASS: Root conversation sees both child branches from Turn 2\n");
+
+	/* Turn 2 in Branch 1: Sees Parent (conv_root) and Sibling (Branch 2) -> count = 2 */
+	gint count_t2_b1 = db_message_get_branch_count(m3, branch1);
+	g_assert_cmpint(count_t2_b1, ==, 2);
+	GList *targets_t2_b1 = db_conversation_get_branch_targets(m3, branch1);
+	g_assert_cmpuint(g_list_length(targets_t2_b1), ==, 2);
+	AIConversationBranchTarget *b1_p = (AIConversationBranchTarget *)targets_t2_b1->data;
+	AIConversationBranchTarget *b1_s = (AIConversationBranchTarget *)targets_t2_b1->next->data;
+	g_assert_cmpint(b1_p->id, ==, conv_root);
+	g_assert_true(b1_p->is_parent);
+	g_assert_cmpint(b1_s->id, ==, branch2);
+	g_assert_false(b1_s->is_parent);
+	db_free_branch_targets(targets_t2_b1);
+	g_print("   PASS: Branch 1 sees Parent and Sibling branch from Turn 2\n");
+
+	/* Turn 3 in Branch 1: Branch 3 diverged here -> count = 1 (Branch 3) */
+	gint count_t3_b1 = db_message_get_branch_count(m9, branch1);
+	g_assert_cmpint(count_t3_b1, ==, 1);
+	GList *targets_t3_b1 = db_conversation_get_branch_targets(m9, branch1);
+	g_assert_cmpuint(g_list_length(targets_t3_b1), ==, 1);
+	AIConversationBranchTarget *b3_tgt = (AIConversationBranchTarget *)targets_t3_b1->data;
+	g_assert_cmpint(b3_tgt->id, ==, branch3);
+	g_assert_false(b3_tgt->is_parent);
+	db_free_branch_targets(targets_t3_b1);
+	g_print("   PASS: Branch 1 sees child Branch 3 from its own Turn 3\n");
+
+	/* In Branch 3: Turn 3 sees parent Branch 1 -> count = 1 */
+	gint count_t3_b3 = db_message_get_branch_count(m9, branch3);
+	g_assert_cmpint(count_t3_b3, ==, 1);
+	GList *targets_t3_b3 = db_conversation_get_branch_targets(m9, branch3);
+	g_assert_cmpuint(g_list_length(targets_t3_b3), ==, 1);
+	AIConversationBranchTarget *b3_parent = (AIConversationBranchTarget *)targets_t3_b3->data;
+	g_assert_cmpint(b3_parent->id, ==, branch1);
+	g_assert_true(b3_parent->is_parent);
+	db_free_branch_targets(targets_t3_b3);
+	g_print("   PASS: Nested Branch 3 correctly identifies Branch 1 as parent of Turn 3\n\n");
+
+	/* 8. Soft Deletion Safety */
+	g_print("8. Testing Soft Deletion Safety...\n");
 	/* Deleting Root conversation should NOT hard delete it because Branch 1 & Branch 2 depend on it */
 	gboolean del_root_ok = db_conversation_delete(conv_root);
 	g_assert_true(del_root_ok);
@@ -225,6 +288,17 @@ int main(void)
 	}
 	db_free_conversation_list(active_convs);
 	g_print("   PASS: Root conversation is hidden from active conversation list\n");
+
+	/* Verify Branch targets after soft deletion: soft-deleted Root is excluded from targets! */
+	gint count_t2_after_del = db_message_get_branch_count(m3, branch1);
+	g_assert_cmpint(count_t2_after_del, ==, 1);
+	GList *targets_after_del = db_conversation_get_branch_targets(m3, branch1);
+	g_assert_cmpuint(g_list_length(targets_after_del), ==, 1);
+	AIConversationBranchTarget *surviving = (AIConversationBranchTarget *)targets_after_del->data;
+	g_assert_cmpint(surviving->id, ==, branch2);
+	g_assert_false(surviving->is_parent);
+	db_free_branch_targets(targets_after_del);
+	g_print("   PASS: Soft-deleted parent conversation is excluded from branch targets\n");
 
 	/* Verify Child branches still retrieve their ancestor messages perfectly! */
 	b1_msgs = db_message_list_by_conversation(branch1);

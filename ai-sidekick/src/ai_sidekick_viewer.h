@@ -68,6 +68,8 @@ void ai_sidekick_chat_stop_active(void);
 void ai_sidekick_chat_cancel_queued(const gchar *id_str);
 void ai_sidekick_chat_open_browser(const gchar *raw_text, gboolean full_session);
 void ai_sidekick_chat_open_rich_preview(const gchar *raw_text);
+gint ai_sidekick_chat_get_message_branch_count(const gchar *id_str);
+void ai_sidekick_chat_show_message_branch_menu(GtkWidget *anchor_btn, const gchar *id_str);
 
 /* Viewer factory */
 AiSidekickViewer *ai_sidekick_viewer_gtk_get(void);

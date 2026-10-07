@@ -157,8 +157,8 @@ When a conversation is deleted:
 - [x] Unit & integration tests in `test/`.
 - [x] Changelog update in `docs/changelog.md`.
 
-### Stage 2 (Next Scope)
-- [ ] In-message branch button in `ai_sidekick_viewer_gtk.c`.
-- [ ] Dynamic branch count badges on messages.
-- [ ] Cross-branch switching sub-menu.
-- [ ] History panel tree/indentation presentation.
+### Stage 2 (Implemented)
+- [x] In-message branch button in `ai_sidekick_viewer_gtk.c`.
+- [x] Dynamic branch count badges on messages.
+- [x] Cross-branch switching sub-menu (parent & sibling branch navigation).
+- [x] History panel tree/indentation presentation (`↳ ` prefix & `↳ branch` tag).

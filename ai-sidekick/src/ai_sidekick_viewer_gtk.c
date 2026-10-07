@@ -571,6 +571,49 @@ static void on_stop_stream_clicked(GtkButton *btn, gpointer user_data)
 	ai_sidekick_chat_stop_active();
 }
 
+static void on_message_branch_clicked(GtkButton *btn, gpointer user_data)
+{
+	const gchar *id_str = (const gchar *)user_data;
+	if (id_str)
+		ai_sidekick_chat_show_message_branch_menu(GTK_WIDGET(btn), id_str);
+}
+
+static void add_branch_button_to_header(GtkWidget *row, GtkWidget *header, const gchar *id_str)
+{
+	if (!row || !header || !id_str)
+		return;
+
+	if (g_object_get_data(G_OBJECT(row), "branch-btn"))
+		return;
+
+	gint branch_count = ai_sidekick_chat_get_message_branch_count(id_str);
+	gchar *label = NULL;
+	gchar *tooltip = NULL;
+
+	if (branch_count > 0)
+	{
+		label = g_strdup_printf("⑂ Branch (%d)", branch_count);
+		tooltip = g_strdup_printf(_("Branch this turn or switch between %d branch(es)"), branch_count);
+	}
+	else
+	{
+		label = g_strdup("⑂ Branch");
+		tooltip = g_strdup(_("Branch conversation from this turn"));
+	}
+
+	GtkWidget *branch_btn = gtk_button_new_with_label(label);
+	gtk_widget_set_tooltip_text(branch_btn, tooltip);
+	g_free(label);
+	g_free(tooltip);
+
+	g_signal_connect_data(branch_btn, "clicked", G_CALLBACK(on_message_branch_clicked),
+	                      g_strdup(id_str), closure_free_data, 0);
+
+	gtk_box_pack_end(GTK_BOX(header), branch_btn, FALSE, FALSE, 0);
+	g_object_set_data(G_OBJECT(row), "branch-btn", branch_btn);
+	gtk_widget_show(branch_btn);
+}
+
 static gboolean on_label_activate_link(GtkLabel *label, const gchar *uri, gpointer user_data)
 {
 	(void)label;
@@ -1052,6 +1095,9 @@ static void viewer_gtk_append_user_message(const gchar *id_str, const gchar *raw
 	                      g_strdup(raw_text ? raw_text : ""), closure_free_data, 0);
 	gtk_box_pack_end(GTK_BOX(header), copy_btn, FALSE, FALSE, 0);
 
+	if (!is_queued)
+		add_branch_button_to_header(row, header, id_str);
+
 	gtk_box_pack_start(GTK_BOX(vbox), header, FALSE, FALSE, 0);
 
 	/* Collapsed 1st-line preview */
@@ -1351,6 +1397,8 @@ static void viewer_gtk_finalize_ai_message(const gchar *id_str, const gchar *fin
 		{
 			g_free(thoughts);
 		}
+
+		add_branch_button_to_header(row, header, id_str);
 	}
 
 	/* Maintain collapsed state if previously marked */
@@ -1407,6 +1455,8 @@ static void viewer_gtk_update_message_timestamp(const gchar *id_str, const gchar
 	{
 		gtk_widget_destroy(cancel_btn);
 		g_object_set_data(G_OBJECT(row), "cancel-btn", NULL);
+		if (header && GTK_IS_BOX(header))
+			add_branch_button_to_header(row, header, id_str);
 	}
 }
 
