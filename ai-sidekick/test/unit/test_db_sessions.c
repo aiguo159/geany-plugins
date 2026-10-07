@@ -81,7 +81,59 @@ int main(void)
 	update_active_model_id("OpenAI", "gpt-4o");
 	g_print("   active_model_id after switching to OpenAI: %d (expected %d)\n", active_model_id, id1);
 	g_assert_cmpint(active_model_id, ==, id1);
-	g_print("   PASS: Model mapping and active_model_id tracking verified\n\n");
+
+	/* Test provider-model combination custom names (aliases) */
+	g_print("   Testing provider-model combination custom names (aliases)...\n");
+	/* Initially no combo name is set, so display name should be model_name */
+	gchar *disp_default = db_get_model_display_name(id1);
+	g_assert_cmpstr(disp_default, ==, "gpt-4o");
+	g_free(disp_default);
+
+	/* Set custom combo name */
+	gboolean set_ok = db_set_model_combo_name("OpenAI", "gpt-4o", "My Coding Bot");
+	g_assert_true(set_ok);
+
+	gchar *cname = db_get_model_combo_name("OpenAI", "gpt-4o");
+	g_assert_cmpstr(cname, ==, "My Coding Bot");
+	g_free(cname);
+
+	/* Now display name should return combo_name */
+	gchar *disp_custom = db_get_model_display_name(id1);
+	g_assert_cmpstr(disp_custom, ==, "My Coding Bot");
+	g_free(disp_custom);
+
+	/* Provider and model helper */
+	gchar *disp_by_pm = db_get_model_display_name_by_provider_and_model("OpenAI", "gpt-4o");
+	g_assert_cmpstr(disp_by_pm, ==, "My Coding Bot");
+	g_free(disp_by_pm);
+
+	/* Verify db_get_model_by_id populates combo_name */
+	AIModelInfo *minfo_custom = db_get_model_by_id(id1);
+	g_assert_nonnull(minfo_custom);
+	g_assert_cmpstr(minfo_custom->combo_name, ==, "My Coding Bot");
+	db_free_model_info(minfo_custom);
+
+	/* Other model without combo name should return its model_name */
+	gchar *disp_id2 = db_get_model_display_name(id2);
+	g_assert_cmpstr(disp_id2, ==, "claude-3-7-sonnet-20250219");
+	g_free(disp_id2);
+
+	/* Provider rename: rename "OpenAI" to "OpenAI-Renamed" */
+	gboolean ren_ok = db_model_rename_provider("OpenAI", "OpenAI-Renamed");
+	g_assert_true(ren_ok);
+	gchar *cname_renamed = db_get_model_combo_name("OpenAI-Renamed", "gpt-4o");
+	g_assert_cmpstr(cname_renamed, ==, "My Coding Bot");
+	g_free(cname_renamed);
+	/* Revert rename for remaining tests */
+	db_model_rename_provider("OpenAI-Renamed", "OpenAI");
+
+	/* Clearing combo name reverts display name back to model_name */
+	db_set_model_combo_name("OpenAI", "gpt-4o", NULL);
+	gchar *disp_reverted = db_get_model_display_name(id1);
+	g_assert_cmpstr(disp_reverted, ==, "gpt-4o");
+	g_free(disp_reverted);
+
+	g_print("   PASS: Model mapping, combo names, and active_model_id tracking verified\n\n");
 
 	/* 3. Test Sessions Creation, Listing, and Updates */
 	g_print("3. Testing Sessions CRUD...\n");

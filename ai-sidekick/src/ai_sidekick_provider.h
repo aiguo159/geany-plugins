@@ -43,6 +43,7 @@ typedef struct _AIProviderConfig {
 	GList *allowed_models;   /* GList of gchar* allowed model names; if NULL, all models are allowed */
 	gchar *selected_model;   /* Currently selected model */
 	AIAuthType auth_type;    /* Configured auth type: AI_AUTH_NONE, AI_AUTH_API_KEY, etc. */
+	GHashTable *model_aliases; /* GHashTable mapping model_name (gchar*) -> custom_name (gchar*) */
 } AIProviderConfig;
 
 extern GList *provider_configs;
@@ -71,6 +72,9 @@ const gchar *ai_sidekick_get_provider_type(const gchar *name_or_type);
 const gchar *ai_sidekick_get_provider_host(const gchar *name);
 GList *ai_provider_get_default_models(const gchar *type);
 GList *copy_string_list(GList *src);
+const gchar *ai_provider_get_model_alias(const AIProviderConfig *prov, const gchar *model_name);
+void         ai_provider_set_model_alias(AIProviderConfig *prov, const gchar *model_name, const gchar *alias);
+gchar       *ai_sidekick_get_model_combo_name(const gchar *provider, const gchar *model_name);
 
 /* Persistence */
 void ai_providers_load(GKeyFile *kf);

@@ -33,6 +33,7 @@ typedef struct _AIProviderConfig {
 	GList *allowed_models;
 	gchar *selected_model;
 	AIAuthType auth_type;
+	GHashTable *model_aliases;
 } AIProviderConfig;
 
 typedef GtkWidget *(*PluginConfigureFunc)(GtkDialog *dialog);
@@ -57,6 +58,9 @@ typedef AIAuthType (*AIProviderGetDefaultAuthTypeFunc)(const gchar *type);
 typedef gboolean (*AIProviderRequiresApiKeyFunc)(const AIProviderConfig *prov);
 typedef AIAuthType (*AISidekickGetProviderAuthTypeFunc)(const gchar *name);
 typedef AIProviderConfig *(*AIProviderConfigNewWithAuthFunc)(const gchar *name, const gchar *type, AIAuthType auth_type, const gchar *api_key, const gchar *host);
+typedef const gchar *(*AIProviderGetModelAliasFunc)(const AIProviderConfig *prov, const gchar *model_name);
+typedef void (*AIProviderSetModelAliasFunc)(AIProviderConfig *prov, const gchar *model_name, const gchar *alias);
+typedef gchar *(*AISidekickGetModelComboNameFunc)(const gchar *provider, const gchar *model_name);
 
 static gboolean has_api_key_or_host_entry(GtkWidget *w)
 {
@@ -294,6 +298,9 @@ int main(int argc, char *argv[])
 	AIProviderRequiresApiKeyFunc req_api_key = NULL;
 	AISidekickGetProviderAuthTypeFunc get_prov_auth = NULL;
 	AIProviderConfigNewWithAuthFunc config_new_with_auth = NULL;
+	AIProviderGetModelAliasFunc get_model_alias = NULL;
+	AIProviderSetModelAliasFunc set_model_alias = NULL;
+	AISidekickGetModelComboNameFunc get_model_combo_name = NULL;
 
 	g_module_symbol(mod, "ai_auth_type_to_string", (gpointer*)&auth_type_to_str);
 	g_module_symbol(mod, "ai_auth_type_from_string", (gpointer*)&auth_type_from_str);
@@ -303,6 +310,9 @@ int main(int argc, char *argv[])
 	g_module_symbol(mod, "ai_provider_requires_api_key", (gpointer*)&req_api_key);
 	g_module_symbol(mod, "ai_sidekick_get_provider_auth_type", (gpointer*)&get_prov_auth);
 	g_module_symbol(mod, "ai_provider_config_new_with_auth", (gpointer*)&config_new_with_auth);
+	g_module_symbol(mod, "ai_provider_get_model_alias", (gpointer*)&get_model_alias);
+	g_module_symbol(mod, "ai_provider_set_model_alias", (gpointer*)&set_model_alias);
+	g_module_symbol(mod, "ai_sidekick_get_model_combo_name", (gpointer*)&get_model_combo_name);
 
 	g_assert(auth_type_to_str != NULL);
 	g_assert(auth_type_from_str != NULL);
@@ -312,6 +322,9 @@ int main(int argc, char *argv[])
 	g_assert(req_api_key != NULL);
 	g_assert(get_prov_auth != NULL);
 	g_assert(config_new_with_auth != NULL);
+	g_assert(get_model_alias != NULL);
+	g_assert(set_model_alias != NULL);
+	g_assert(get_model_combo_name != NULL);
 
 	g_assert(configure_func != NULL);
 	g_assert(providers_load != NULL);
@@ -730,6 +743,31 @@ int main(int argc, char *argv[])
 	g_assert(re_key != NULL);
 	g_assert_cmpint(re_key->auth_type, ==, AI_AUTH_API_KEY);
 	g_print("PASS: Persistence correctly saved and reloaded auth_type!\n");
+
+	/* 7. Verify model combination aliases and persistence */
+	set_model_alias(re_key, "gemini-1.5-pro", "Gemini Pro Custom");
+	const gchar *ret_alias = get_model_alias(re_key, "gemini-1.5-pro");
+	g_assert_cmpstr(ret_alias, ==, "Gemini Pro Custom");
+
+	gchar *combo_name_lookup = get_model_combo_name("Gemini Missing Key", "gemini-1.5-pro");
+	g_assert_cmpstr(combo_name_lookup, ==, "Gemini Pro Custom");
+	g_free(combo_name_lookup);
+
+	GKeyFile *kf_models = g_key_file_new();
+	providers_save(kf_models);
+	gchar *raw_saved_alias = g_key_file_get_string(kf_models, "provider_Gemini Missing Key", "model_aliases", NULL);
+	g_assert_nonnull(raw_saved_alias);
+	g_assert_nonnull(strstr(raw_saved_alias, "gemini-1.5-pro=Gemini Pro Custom"));
+	g_free(raw_saved_alias);
+
+	providers_clear();
+	providers_load(kf_models);
+	g_key_file_free(kf_models);
+
+	AIProviderConfig *re_reloaded = provider_find_by_name("Gemini Missing Key");
+	g_assert_nonnull(re_reloaded);
+	g_assert_cmpstr(get_model_alias(re_reloaded, "gemini-1.5-pro"), ==, "Gemini Pro Custom");
+	g_print("PASS: Provider-model aliases successfully set, queried, and reloaded across persistence!\n");
 
 	gtk_widget_destroy(main_win);
 	g_module_close(mod);

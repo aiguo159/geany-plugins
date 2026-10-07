@@ -854,7 +854,7 @@ int main(int argc, char **argv)
 	/* long_msg is 71 chars: 1st 36 chars is "Please write a comprehensive impleme" */
 
 	v->append_user_message("u_jump_1", short_msg, FALSE, "11:00:00pm");
-	v->append_ai_placeholder("a_jump_1", "11:00:01pm");
+	v->append_ai_placeholder("a_jump_1", "11:00:01pm", NULL);
 	v->finalize_ai_message("a_jump_1", "Sure, here is the code...", FALSE);
 	v->append_user_message("u_jump_2", long_msg, FALSE, "11:00:02pm");
 

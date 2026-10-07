@@ -26,6 +26,7 @@
 #include "ai_sidekick_viewer_gtk.h"
 #include "ai_sidekick_export.h"
 #include "ai_sidekick_pref.h"
+#include "ai_sidekick_db.h"
 #include <string.h>
 #include <glib/gi18n.h>
 
@@ -1171,7 +1172,37 @@ static GtkWidget *find_corresponding_user_row(const gchar *ai_id_str)
 	return NULL;
 }
 
-static void viewer_gtk_append_ai_placeholder(const gchar *id_str, const gchar *timestamp)
+static gchar *ai_sidekick_resolve_message_sender_name(const gchar *id_str)
+{
+	if (!id_str || !*id_str)
+		return NULL;
+
+	if (g_str_has_prefix(id_str, "msg_"))
+	{
+		gint64 msg_id = g_ascii_strtoll(id_str + 4, NULL, 10);
+		if (msg_id > 0)
+		{
+			AIMessageInfo *info = db_message_get(msg_id);
+			if (info)
+			{
+				gchar *name = db_get_model_display_name(info->ai_model_id);
+				db_free_message_info(info);
+				if (name && *name)
+					return name;
+				g_free(name);
+			}
+		}
+	}
+	else if (g_str_has_prefix(id_str, "a_"))
+	{
+		if (active_model_id > 0)
+			return db_get_model_display_name(active_model_id);
+	}
+
+	return NULL;
+}
+
+static void viewer_gtk_append_ai_placeholder(const gchar *id_str, const gchar *timestamp, const gchar *sender_name)
 {
 	if (!gtk_list_box)
 		return;
@@ -1184,10 +1215,27 @@ static void viewer_gtk_append_ai_placeholder(const gchar *id_str, const gchar *t
 	gtk_widget_set_margin_bottom(vbox, 8);
 	gtk_container_add(GTK_CONTAINER(row), vbox);
 
+	/* Determine display name for AI provider & model combo */
+	const gchar *display_name = sender_name;
+	gchar *resolved_name = NULL;
+	if (!display_name || !*display_name)
+	{
+		resolved_name = ai_sidekick_resolve_message_sender_name(id_str);
+		if (resolved_name && *resolved_name)
+			display_name = resolved_name;
+		else
+			display_name = "AI Assistant";
+	}
+
 	/* Header bar */
 	GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
 	GtkWidget *role_label = gtk_label_new(NULL);
-	gtk_label_set_markup(GTK_LABEL(role_label), "<span weight=\"bold\" color=\"#a6e3a1\">AI Assistant</span>");
+	gchar *escaped = g_markup_escape_text(display_name, -1);
+	gchar *role_markup = g_strdup_printf("<span weight=\"bold\" color=\"#a6e3a1\">%s</span>", escaped);
+	gtk_label_set_markup(GTK_LABEL(role_label), role_markup);
+	g_free(role_markup);
+	g_free(escaped);
+	g_free(resolved_name);
 	gtk_box_pack_start(GTK_BOX(header), role_label, FALSE, FALSE, 0);
 
 	GtkWidget *ts_lbl = gtk_label_new(NULL);

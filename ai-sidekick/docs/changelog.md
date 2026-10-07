@@ -4,6 +4,26 @@ All notable changes, feature additions, and key bug fixes for the AI-Sidekick Ge
 
 ---
 
+## [0.1.6] - 2026-10-06
+
+### Added
+- **Provider-Model Combination Custom Names (Feature 1)**:
+  - **Editable 'Name' Column in Model Selection**:
+    - Added an editable "Name" column to the Allowed Models tree view in the "Manage AI Providers" dialog, allowing users to assign optional custom names (aliases) to any provider-model pair (e.g., "Coding Bot", "Fast Assistant").
+    - Supports real-time inline editing and filtering by both technical model name and custom combo name.
+  - **Dynamic Chat Message Role Headers**:
+    - Replaced hardcoded `'AI Assistant'` headers in the Chat viewer with the custom name of the provider-model combo.
+    - If no custom combo name is assigned, the viewer gracefully falls back to the technical model name (e.g. `"gpt-5.5"`, `"claude-3-7-sonnet-20250219"`), maintaining `"AI Assistant"` only when no model mapping exists.
+  - **Export Integration**:
+    - HTML and Markdown conversation exports now format headers with the model combo name (or model name fallback) instead of generic "AI Assistant".
+  - **Dual Persistence Architecture**:
+    - SQLite Database: Added non-destructive schema migration `combo_name TEXT` in `ai_models` table with CRUD helper functions and provider rename synchronization.
+    - Configuration KeyFile: Serializes and loads `model_aliases` under each `[provider_<name>]` group in `ai-sidekick.conf`.
+  - **Automated Test Coverage**:
+    - Added comprehensive unit tests in `test_db_sessions.c` and integration tests in `test_multi_provider_management.c` verifying combo name assignment, fallback behavior, persistence round-trips, and provider rename consistency.
+
+---
+
 ## [0.1.5] - 2026-10-06
 
 ### Added

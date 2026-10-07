@@ -485,8 +485,10 @@ static void dispatch_ai_request(guint64 req_id, gint64 conv_id, gint64 db_msg_id
 
 	if (active_req_conv_id == active_conversation_id)
 	{
+		gchar *sender_name = db_get_model_display_name(active_model_id);
 		if (current_viewer && current_viewer->append_ai_placeholder)
-			current_viewer->append_ai_placeholder(ai_id, timestamp);
+			current_viewer->append_ai_placeholder(ai_id, timestamp, sender_name ? sender_name : "AI Assistant");
+		g_free(sender_name);
 	}
 
 	active_cancellable = g_cancellable_new();
@@ -596,8 +598,10 @@ void chat_panel_append_message(const gchar *text, const gchar *tag_name)
 		db_message_add(active_session_id, "assistant", text, active_model_id);
 		if (current_viewer)
 		{
+			gchar *sender_name = db_get_model_display_name(active_model_id);
 			if (current_viewer->append_ai_placeholder)
-				current_viewer->append_ai_placeholder(id_str, timestamp);
+				current_viewer->append_ai_placeholder(id_str, timestamp, sender_name ? sender_name : "AI Assistant");
+			g_free(sender_name);
 			if (current_viewer->finalize_ai_message)
 				current_viewer->finalize_ai_message(id_str, text, FALSE);
 		}
@@ -608,7 +612,7 @@ void chat_panel_append_message(const gchar *text, const gchar *tag_name)
 		if (current_viewer)
 		{
 			if (current_viewer->append_ai_placeholder)
-				current_viewer->append_ai_placeholder(id_str, timestamp);
+				current_viewer->append_ai_placeholder(id_str, timestamp, "Error");
 			if (current_viewer->finalize_ai_message)
 				current_viewer->finalize_ai_message(id_str, text, FALSE);
 		}
@@ -732,15 +736,17 @@ static void chat_panel_load_active_conversation(void)
 		else if (msg->role == AI_ROLE_ASSISTANT)
 		{
 			gboolean aborted = (msg->status == AI_MESSAGE_STATUS_CANCELLED);
+			gchar *sender_name = db_get_model_display_name(msg->ai_model_id);
 			if (current_viewer->append_ai_placeholder)
-				current_viewer->append_ai_placeholder(id_str, ts_str);
+				current_viewer->append_ai_placeholder(id_str, ts_str, sender_name ? sender_name : "AI Assistant");
+			g_free(sender_name);
 			if (current_viewer->finalize_ai_message)
 				current_viewer->finalize_ai_message(id_str, msg->content ? msg->content : "", aborted);
 		}
 		else if (msg->role == AI_ROLE_ERROR)
 		{
 			if (current_viewer->append_ai_placeholder)
-				current_viewer->append_ai_placeholder(id_str, ts_str);
+				current_viewer->append_ai_placeholder(id_str, ts_str, "Error");
 			if (current_viewer->finalize_ai_message)
 				current_viewer->finalize_ai_message(id_str, msg->content ? msg->content : "", FALSE);
 		}

@@ -43,7 +43,7 @@ struct _AiSidekickViewer {
 
 	/* Message lifecycle hooks */
 	void (*append_user_message)(const gchar *id_str, const gchar *raw_text, gboolean is_queued, const gchar *timestamp);
-	void (*append_ai_placeholder)(const gchar *id_str, const gchar *timestamp);
+	void (*append_ai_placeholder)(const gchar *id_str, const gchar *timestamp, const gchar *sender_name);
 	void (*update_ai_stream)(const gchar *id_str, const gchar *chunk_text, const gchar *full_accumulated_text);
 	void (*finalize_ai_message)(const gchar *id_str, const gchar *final_text, gboolean was_aborted);
 	void (*update_message_timestamp)(const gchar *id_str, const gchar *timestamp);

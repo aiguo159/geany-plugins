@@ -127,6 +127,7 @@ AIProviderConfig *ai_provider_config_new_with_auth(const gchar *name, const gcha
 	p->models = NULL;
 	p->allowed_models = NULL;
 	p->selected_model = NULL;
+	p->model_aliases = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	return p;
 }
 
@@ -154,7 +155,46 @@ void ai_provider_config_free(AIProviderConfig *prov)
 		g_list_free_full(prov->models, g_free);
 	if (prov->allowed_models)
 		g_list_free_full(prov->allowed_models, g_free);
+	if (prov->model_aliases)
+		g_hash_table_destroy(prov->model_aliases);
 	g_free(prov);
+}
+
+const gchar *ai_provider_get_model_alias(const AIProviderConfig *prov, const gchar *model_name)
+{
+	if (!prov || !prov->model_aliases || !model_name)
+		return NULL;
+	return (const gchar *)g_hash_table_lookup(prov->model_aliases, model_name);
+}
+
+void ai_provider_set_model_alias(AIProviderConfig *prov, const gchar *model_name, const gchar *alias)
+{
+	if (!prov || !model_name || !*model_name)
+		return;
+
+	if (!prov->model_aliases)
+		prov->model_aliases = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+
+	if (alias && *alias)
+		g_hash_table_insert(prov->model_aliases, g_strdup(model_name), g_strdup(alias));
+	else
+		g_hash_table_remove(prov->model_aliases, model_name);
+}
+
+gchar *ai_sidekick_get_model_combo_name(const gchar *provider, const gchar *model_name)
+{
+	if (!provider || !*provider || !model_name || !*model_name)
+		return NULL;
+
+	AIProviderConfig *p = ai_provider_find_by_name(provider);
+	if (p && p->model_aliases)
+	{
+		const gchar *alias = g_hash_table_lookup(p->model_aliases, model_name);
+		if (alias && *alias)
+			return g_strdup(alias);
+	}
+
+	return db_get_model_combo_name(provider, model_name);
 }
 
 void ai_providers_clear(void)
@@ -388,6 +428,32 @@ void ai_providers_load(GKeyFile *kf)
 					p->selected_model = (sel_model && *sel_model) ? sel_model :
 						(p->models ? g_strdup((const gchar *)p->models->data) : g_strdup(""));
 
+					gchar *aliases_str = g_key_file_get_string(kf, grp, "model_aliases", NULL);
+					if (aliases_str && *aliases_str)
+					{
+						gchar **pairs = g_strsplit(aliases_str, ";", -1);
+						for (int j = 0; pairs[j] != NULL; j++)
+						{
+							gchar *pair = pairs[j];
+							gchar *eq = strchr(pair, '=');
+							if (eq)
+							{
+								*eq = '\0';
+								gchar *m_key = g_strstrip(g_strdup(pair));
+								gchar *m_val = g_strstrip(g_strdup(eq + 1));
+								if (*m_key && *m_val)
+								{
+									ai_provider_set_model_alias(p, m_key, m_val);
+									db_set_model_combo_name(p->name, m_key, m_val);
+								}
+								g_free(m_key);
+								g_free(m_val);
+							}
+						}
+						g_strfreev(pairs);
+					}
+					g_free(aliases_str);
+
 					ai_provider_add(p);
 
 					g_free(type);
@@ -495,6 +561,30 @@ void ai_providers_save(GKeyFile *kf)
 		g_free(astr);
 
 		g_key_file_set_string(kf, grp, "selected_model", p->selected_model ? p->selected_model : "");
+		if (p->model_aliases && g_hash_table_size(p->model_aliases) > 0)
+		{
+			GString *aliases_str = g_string_new("");
+			GHashTableIter hiter;
+			gpointer hkey, hval;
+			g_hash_table_iter_init(&hiter, p->model_aliases);
+			while (g_hash_table_iter_next(&hiter, &hkey, &hval))
+			{
+				const gchar *k = (const gchar *)hkey;
+				const gchar *v = (const gchar *)hval;
+				if (k && *k && v && *v)
+				{
+					if (aliases_str->len > 0)
+						g_string_append_c(aliases_str, ';');
+					g_string_append_printf(aliases_str, "%s=%s", k, v);
+				}
+			}
+			g_key_file_set_string(kf, grp, "model_aliases", aliases_str->str);
+			g_string_free(aliases_str, TRUE);
+		}
+		else
+		{
+			g_key_file_remove_key(kf, grp, "model_aliases", NULL);
+		}
 		g_free(grp);
 	}
 
@@ -1144,6 +1234,7 @@ enum {
 enum {
 	MODEL_COL_ACTIVE,
 	MODEL_COL_NAME,
+	MODEL_COL_COMBO_NAME,
 	MODEL_NUM_COLS
 };
 
@@ -1154,16 +1245,31 @@ static gboolean manage_model_filter_func(GtkTreeModel *model, GtkTreeIter *iter,
 		return TRUE;
 
 	gchar *mname = NULL;
-	gtk_tree_model_get(model, iter, MODEL_COL_NAME, &mname, -1);
-	if (!mname)
-		return FALSE;
+	gchar *cname = NULL;
+	gtk_tree_model_get(model, iter,
+	                   MODEL_COL_NAME, &mname,
+	                   MODEL_COL_COMBO_NAME, &cname,
+	                   -1);
 
-	gchar *name_lower = g_ascii_strdown(mname, -1);
 	gchar *filter_lower = g_ascii_strdown(data->model_filter_text, -1);
-	gboolean match = (strstr(name_lower, filter_lower) != NULL);
-	g_free(name_lower);
+	gboolean match = FALSE;
+	if (mname)
+	{
+		gchar *name_lower = g_ascii_strdown(mname, -1);
+		if (strstr(name_lower, filter_lower) != NULL)
+			match = TRUE;
+		g_free(name_lower);
+	}
+	if (!match && cname && *cname)
+	{
+		gchar *cname_lower = g_ascii_strdown(cname, -1);
+		if (strstr(cname_lower, filter_lower) != NULL)
+			match = TRUE;
+		g_free(cname_lower);
+	}
 	g_free(filter_lower);
 	g_free(mname);
+	g_free(cname);
 	return match;
 }
 
@@ -1176,6 +1282,50 @@ static void on_manage_search_changed(GtkSearchEntry *entry, gpointer user_data)
 	data->model_filter_text = g_strdup(gtk_entry_get_text(GTK_ENTRY(entry)));
 	if (data->model_filter)
 		gtk_tree_model_filter_refilter(GTK_TREE_MODEL_FILTER(data->model_filter));
+}
+
+static void on_manage_model_name_edited(GtkCellRendererText *cell, gchar *path_str, gchar *new_text, gpointer user_data)
+{
+	(void)cell;
+	ManageDialogData *data = (ManageDialogData *)user_data;
+	if (!data || !data->selected_prov)
+		return;
+
+	GtkTreePath *path = gtk_tree_path_new_from_string(path_str);
+	GtkTreePath *child_path = NULL;
+	if (data->model_filter)
+		child_path = gtk_tree_model_filter_convert_path_to_child_path(GTK_TREE_MODEL_FILTER(data->model_filter), path);
+	else
+		child_path = gtk_tree_path_copy(path);
+	gtk_tree_path_free(path);
+
+	if (!child_path)
+		return;
+
+	GtkTreeIter iter;
+	if (gtk_tree_model_get_iter(GTK_TREE_MODEL(data->model_store), &iter, child_path))
+	{
+		gchar *mname = NULL;
+		gtk_tree_model_get(GTK_TREE_MODEL(data->model_store), &iter,
+		                   MODEL_COL_NAME, &mname,
+		                   -1);
+
+		gchar *trimmed = new_text ? g_strstrip(g_strdup(new_text)) : NULL;
+		gtk_list_store_set(data->model_store, &iter,
+		                   MODEL_COL_COMBO_NAME, (trimmed && *trimmed) ? trimmed : "",
+		                   -1);
+
+		ai_provider_set_model_alias(data->selected_prov, mname, trimmed);
+		db_set_model_combo_name(data->selected_prov->name, mname, trimmed);
+
+		g_free(trimmed);
+		g_free(mname);
+
+		save_config();
+		if (data->on_updated)
+			data->on_updated(data->user_data);
+	}
+	gtk_tree_path_free(child_path);
 }
 
 static void populate_allowed_models_list(ManageDialogData *data)
@@ -1213,12 +1363,31 @@ static void populate_allowed_models_list(ManageDialogData *data)
 		{
 			active = (g_list_find_custom(data->selected_prov->allowed_models, m, (GCompareFunc)g_strcmp0) != NULL);
 		}
+
+		gchar *combo_name = NULL;
+		if (data->selected_prov->model_aliases)
+		{
+			const gchar *alias = g_hash_table_lookup(data->selected_prov->model_aliases, m);
+			if (alias)
+				combo_name = g_strdup(alias);
+		}
+		if (!combo_name)
+		{
+			combo_name = db_get_model_combo_name(data->selected_prov->name, m);
+			if (combo_name && *combo_name)
+			{
+				ai_provider_set_model_alias(data->selected_prov, m, combo_name);
+			}
+		}
+
 		GtkTreeIter iter;
 		gtk_list_store_append(data->model_store, &iter);
 		gtk_list_store_set(data->model_store, &iter,
 		                   MODEL_COL_ACTIVE, active,
 		                   MODEL_COL_NAME, m,
+		                   MODEL_COL_COMBO_NAME, combo_name ? combo_name : "",
 		                   -1);
+		g_free(combo_name);
 	}
 }
 
@@ -1554,7 +1723,8 @@ static void on_manage_rename_clicked(GtkButton *btn, gpointer user_data)
 			continue;
 		}
 
-		gboolean was_active = (g_strcmp0(ai_provider, data->selected_prov->name) == 0);
+		gchar *old_name = g_strdup(data->selected_prov->name);
+		gboolean was_active = (g_strcmp0(ai_provider, old_name) == 0);
 		g_free(data->selected_prov->name);
 		data->selected_prov->name = new_name;
 
@@ -1564,7 +1734,13 @@ static void on_manage_rename_clicked(GtkButton *btn, gpointer user_data)
 			ai_provider = g_strdup(new_name);
 		}
 
+		db_model_rename_provider(old_name, new_name);
+		g_free(old_name);
+
 		reload_provider_tree(data, new_name);
+		save_config();
+		if (data->on_updated)
+			data->on_updated(data->user_data);
 		break;
 	}
 
@@ -1793,7 +1969,7 @@ void show_manage_providers_dialog(GtkWindow *parent,
 	                                          GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
 	                                          _("_Close"), GTK_RESPONSE_CLOSE,
 	                                          NULL);
-	gtk_window_set_default_size(GTK_WINDOW(data.dialog), 720, 460);
+	gtk_window_set_default_size(GTK_WINDOW(data.dialog), 780, 480);
 
 	GtkWidget *content_area = gtk_dialog_get_content_area(GTK_DIALOG(data.dialog));
 	GtkWidget *paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
@@ -1863,7 +2039,7 @@ void show_manage_providers_dialog(GtkWindow *parent,
 	gtk_entry_set_placeholder_text(GTK_ENTRY(data.model_search_entry), _("Filter models..."));
 	g_signal_connect(data.model_search_entry, "search-changed", G_CALLBACK(on_manage_search_changed), &data);
 
-	data.model_store = gtk_list_store_new(MODEL_NUM_COLS, G_TYPE_BOOLEAN, G_TYPE_STRING);
+	data.model_store = gtk_list_store_new(MODEL_NUM_COLS, G_TYPE_BOOLEAN, G_TYPE_STRING, G_TYPE_STRING);
 	data.model_filter = gtk_tree_model_filter_new(GTK_TREE_MODEL(data.model_store), NULL);
 	gtk_tree_model_filter_set_visible_func(GTK_TREE_MODEL_FILTER(data.model_filter),
 	                                       manage_model_filter_func,
@@ -1881,7 +2057,16 @@ void show_manage_providers_dialog(GtkWindow *parent,
 
 	GtkCellRenderer *model_name_rnd = gtk_cell_renderer_text_new();
 	GtkTreeViewColumn *col_mname = gtk_tree_view_column_new_with_attributes(_("Model"), model_name_rnd, "text", MODEL_COL_NAME, NULL);
+	gtk_tree_view_column_set_resizable(col_mname, TRUE);
 	gtk_tree_view_append_column(GTK_TREE_VIEW(data.model_tree), col_mname);
+
+	GtkCellRenderer *combo_name_rnd = gtk_cell_renderer_text_new();
+	g_object_set(combo_name_rnd, "editable", TRUE, NULL);
+	g_signal_connect(combo_name_rnd, "edited", G_CALLBACK(on_manage_model_name_edited), &data);
+	GtkTreeViewColumn *col_cname = gtk_tree_view_column_new_with_attributes(_("Name"), combo_name_rnd, "text", MODEL_COL_COMBO_NAME, NULL);
+	gtk_tree_view_column_set_resizable(col_cname, TRUE);
+	gtk_tree_view_column_set_expand(col_cname, TRUE);
+	gtk_tree_view_append_column(GTK_TREE_VIEW(data.model_tree), col_cname);
 
 	GtkWidget *model_scroll = gtk_scrolled_window_new(NULL, NULL);
 	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(model_scroll), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);

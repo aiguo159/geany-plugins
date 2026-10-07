@@ -245,7 +245,7 @@ static void test_gtk_viewer_lifecycle(void)
 	viewer->append_user_message("u_1", "Hello assistant, write a python function and math equation", FALSE, "12:00 PM");
 
 	/* Append AI placeholder */
-	viewer->append_ai_placeholder("a_1", "12:01 PM");
+	viewer->append_ai_placeholder("a_1", "12:01 PM", NULL);
 
 	/* Stream updates */
 	viewer->update_ai_stream("a_1", "Sure, here is code:\n", "Sure, here is code:\n");
@@ -298,7 +298,7 @@ static void test_gtk_viewer_queued_response_placement(void)
 
 	/* 1. First request u_1 and response a_1 */
 	viewer->append_user_message("u_1", "First request", FALSE, "10:20pm");
-	viewer->append_ai_placeholder("a_1", "10:20pm");
+	viewer->append_ai_placeholder("a_1", "10:20pm", NULL);
 	viewer->finalize_ai_message("a_1", "First response", FALSE);
 
 	/* 2. User queues second request u_2 and third request u_3 */
@@ -306,7 +306,7 @@ static void test_gtk_viewer_queued_response_placement(void)
 	viewer->append_user_message("u_3", "Third request (queued)", TRUE, "10:22pm");
 
 	/* 3. Dispatch second request: append AI placeholder a_2 */
-	viewer->append_ai_placeholder("a_2", "10:23pm");
+	viewer->append_ai_placeholder("a_2", "10:23pm", NULL);
 
 	/* Get the list box child rows */
 	GtkWidget *child = gtk_bin_get_child(GTK_BIN(widget));
@@ -335,7 +335,7 @@ static void test_gtk_viewer_queued_response_placement(void)
 	g_assert_cmpint(gtk_list_box_row_get_index(row4), ==, 4);
 
 	/* Now dispatch u_3: a_3 must be placed at index 5 (after u_3) */
-	viewer->append_ai_placeholder("a_3", "10:24pm");
+	viewer->append_ai_placeholder("a_3", "10:24pm", NULL);
 	g_list_free(children);
 
 	children = gtk_container_get_children(GTK_CONTAINER(list_box));
@@ -420,7 +420,7 @@ static void test_gtk_viewer_copy_buttons_and_hide_thoughts(void)
 	viewer->append_user_message("u_1", "Hello AI!", FALSE, "10:00:00pm");
 
 	/* Append AI message with thoughts */
-	viewer->append_ai_placeholder("a_1", "10:00:02pm");
+	viewer->append_ai_placeholder("a_1", "10:00:02pm", NULL);
 	viewer->finalize_ai_message("a_1", "<think>Evaluating greeting...</think>Hello there!", FALSE);
 
 	/* Get list box */
@@ -488,7 +488,7 @@ static void test_gtk_viewer_focus_and_uncollapse_thoughts(void)
 	g_assert_nonnull(widget);
 
 	/* Append AI message with thoughts */
-	viewer->append_ai_placeholder("msg_1", "10:00:00pm");
+	viewer->append_ai_placeholder("msg_1", "10:00:00pm", NULL);
 	viewer->finalize_ai_message("msg_1", "<think>Detailed logical reasoning steps...</think>Answer here.", FALSE);
 
 	/* Get list box and row */
@@ -539,7 +539,7 @@ static void test_gtk_viewer_message_collapse_expand(void)
 	viewer->append_user_message("u_1", "First line of user message\nSecond line of user message\nThird line", FALSE, "10:00:00pm");
 
 	/* 2. Append AI message with thoughts and multiple lines */
-	viewer->append_ai_placeholder("a_1", "10:00:01pm");
+	viewer->append_ai_placeholder("a_1", "10:00:01pm", NULL);
 	viewer->finalize_ai_message("a_1", "<think>Some inner thoughts\nline 2 of thoughts</think>First line of AI response\nSecond line of AI response\nThird line", FALSE);
 
 	/* Get list box and rows */
@@ -619,11 +619,11 @@ static void test_gtk_viewer_bulk_collapse_expand(void)
 
 	/* Append 2 User messages and 2 AI messages */
 	viewer->append_user_message("u_1", "User 1 line 1\nline 2", FALSE, "10:00:00pm");
-	viewer->append_ai_placeholder("a_1", "10:00:01pm");
+	viewer->append_ai_placeholder("a_1", "10:00:01pm", NULL);
 	viewer->finalize_ai_message("a_1", "<think>Thought 1</think>AI 1 line 1\nline 2", FALSE);
 
 	viewer->append_user_message("u_2", "User 2 line 1\nline 2", FALSE, "10:00:02pm");
-	viewer->append_ai_placeholder("a_2", "10:00:03pm");
+	viewer->append_ai_placeholder("a_2", "10:00:03pm", NULL);
 	viewer->finalize_ai_message("a_2", "<think>Thought 2</think>AI 2 line 1\nline 2", FALSE);
 
 	GtkWidget *child = gtk_bin_get_child(GTK_BIN(widget));
@@ -700,7 +700,7 @@ static void test_gtk_viewer_get_user_messages_and_jump(void)
 
 	/* Append 2 User messages and 1 AI message */
 	viewer->append_user_message("u_1", "Short message", FALSE, "10:00:00pm");
-	viewer->append_ai_placeholder("a_1", "10:00:01pm");
+	viewer->append_ai_placeholder("a_1", "10:00:01pm", NULL);
 	viewer->finalize_ai_message("a_1", "AI response", FALSE);
 	viewer->append_user_message("u_2", "This is a longer user message that exceeds thirty-six characters in total length", FALSE, "10:00:02pm");
 

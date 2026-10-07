@@ -633,11 +633,13 @@ gchar *ai_sidekick_render_html_conversation(GList *messages, const gchar *title)
 			continue;
 
 		const gchar *role_attr = "user";
+		gchar *model_name = NULL;
 		const gchar *role_title = "You";
 		if (msg->role == AI_ROLE_ASSISTANT)
 		{
 			role_attr = "ai";
-			role_title = "AI Assistant";
+			model_name = db_get_model_display_name(msg->ai_model_id);
+			role_title = (model_name && *model_name) ? model_name : "AI Assistant";
 		}
 		else if (msg->role == AI_ROLE_ERROR)
 		{
@@ -678,6 +680,7 @@ gchar *ai_sidekick_render_html_conversation(GList *messages, const gchar *title)
 			role_attr, (long long)msg->id, role_title, status_badge,
 			ts_str ? ts_str : "", body_html ? body_html : "");
 
+		g_free(model_name);
 		g_free(status_badge);
 		g_free(ts_str);
 		g_free(body_html);
@@ -779,10 +782,14 @@ gchar *ai_sidekick_render_markdown_conversation(GList *messages, const gchar *ti
 		}
 		else if (m->role == AI_ROLE_ASSISTANT)
 		{
-			g_string_append_printf(md, "## AI Assistant%s%s%s\n\n",
+			gchar *model_name = db_get_model_display_name(m->ai_model_id);
+			const gchar *role_heading = (model_name && *model_name) ? model_name : "AI Assistant";
+			g_string_append_printf(md, "## %s%s%s%s\n\n",
+			                       role_heading,
 			                       (ts && *ts) ? " (" : "",
 			                       (ts && *ts) ? ts : "",
 			                       (ts && *ts) ? ")" : "");
+			g_free(model_name);
 			g_string_append(md, m->content);
 			g_string_append(md, "\n\n");
 		}

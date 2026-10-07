@@ -184,6 +184,9 @@ static void db_run_migrations(void)
 		sqlite3_exec(db_handle, "UPDATE messages SET content = replace(replace(content, '\\[', '$$'), '\\]', '$$') WHERE content LIKE '%\\[%';", NULL, NULL, NULL);
 		sqlite3_exec(db_handle, "UPDATE messages SET content = replace(replace(content, '\\(', '$'), '\\)', '$') WHERE content LIKE '%\\(%';", NULL, NULL, NULL);
 	}
+
+	/* Migration: add combo_name column to ai_models if missing */
+	sqlite3_exec(db_handle, "ALTER TABLE ai_models ADD COLUMN combo_name TEXT;", NULL, NULL, NULL);
 }
 
 /* Role conversion helpers */
@@ -359,6 +362,7 @@ gboolean db_init(void)
 		"    id INTEGER PRIMARY KEY AUTOINCREMENT,"
 		"    provider TEXT NOT NULL,"
 		"    model_name TEXT NOT NULL,"
+		"    combo_name TEXT,"
 		"    created_at INTEGER NOT NULL,"
 		"    UNIQUE(provider, model_name)"
 		");\n"
@@ -547,7 +551,7 @@ AIModelInfo *db_get_model_by_id(gint model_id)
 	if (!db_handle || model_id <= 0)
 		return NULL;
 
-	const char *sql = "SELECT id, provider, model_name, created_at FROM ai_models WHERE id = ? LIMIT 1;";
+	const char *sql = "SELECT id, provider, model_name, combo_name, created_at FROM ai_models WHERE id = ? LIMIT 1;";
 	sqlite3_stmt *stmt = NULL;
 	AIModelInfo *info = NULL;
 
@@ -560,7 +564,8 @@ AIModelInfo *db_get_model_by_id(gint model_id)
 			info->id = sqlite3_column_int(stmt, 0);
 			info->provider = g_strdup((const gchar *)sqlite3_column_text(stmt, 1));
 			info->model_name = g_strdup((const gchar *)sqlite3_column_text(stmt, 2));
-			info->created_at = sqlite3_column_int64(stmt, 3);
+			info->combo_name = g_strdup((const gchar *)sqlite3_column_text(stmt, 3));
+			info->created_at = sqlite3_column_int64(stmt, 4);
 		}
 		sqlite3_finalize(stmt);
 	}
@@ -573,6 +578,7 @@ void db_free_model_info(AIModelInfo *info)
 		return;
 	g_free(info->provider);
 	g_free(info->model_name);
+	g_free(info->combo_name);
 	g_free(info);
 }
 
@@ -586,6 +592,129 @@ void update_active_model_id(const gchar *provider, const gchar *model_name)
 	{
 		active_model_id = 0;
 	}
+}
+
+gboolean db_set_model_combo_name(const gchar *provider, const gchar *model_name, const gchar *combo_name)
+{
+	if (!provider || !*provider || !model_name || !*model_name)
+		return FALSE;
+
+	if (!db_handle && !db_init())
+		return FALSE;
+
+	gint id = db_get_or_create_model_id(provider, model_name);
+	if (id <= 0)
+		return FALSE;
+
+	const char *sql = "UPDATE ai_models SET combo_name = ? WHERE id = ?;";
+	sqlite3_stmt *stmt = NULL;
+	gboolean ok = FALSE;
+
+	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		if (combo_name && *combo_name)
+			sqlite3_bind_text(stmt, 1, combo_name, -1, SQLITE_TRANSIENT);
+		else
+			sqlite3_bind_null(stmt, 1);
+		sqlite3_bind_int(stmt, 2, id);
+
+		if (sqlite3_step(stmt) == SQLITE_DONE)
+			ok = TRUE;
+		sqlite3_finalize(stmt);
+	}
+	return ok;
+}
+
+gchar *db_get_model_combo_name(const gchar *provider, const gchar *model_name)
+{
+	if (!provider || !*provider || !model_name || !*model_name)
+		return NULL;
+
+	if (!db_handle && !db_init())
+		return NULL;
+
+	const char *sql = "SELECT combo_name FROM ai_models WHERE provider = ? AND model_name = ? LIMIT 1;";
+	sqlite3_stmt *stmt = NULL;
+	gchar *cname = NULL;
+
+	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		sqlite3_bind_text(stmt, 1, provider, -1, SQLITE_TRANSIENT);
+		sqlite3_bind_text(stmt, 2, model_name, -1, SQLITE_TRANSIENT);
+		if (sqlite3_step(stmt) == SQLITE_ROW)
+		{
+			const gchar *val = (const gchar *)sqlite3_column_text(stmt, 0);
+			if (val && *val)
+				cname = g_strdup(val);
+		}
+		sqlite3_finalize(stmt);
+	}
+	return cname;
+}
+
+gchar *db_get_model_display_name(gint model_id)
+{
+	if (model_id <= 0)
+		return NULL;
+
+	if (!db_handle && !db_init())
+		return NULL;
+
+	const char *sql = "SELECT combo_name, model_name FROM ai_models WHERE id = ? LIMIT 1;";
+	sqlite3_stmt *stmt = NULL;
+	gchar *disp_name = NULL;
+
+	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		sqlite3_bind_int(stmt, 1, model_id);
+		if (sqlite3_step(stmt) == SQLITE_ROW)
+		{
+			const gchar *cname = (const gchar *)sqlite3_column_text(stmt, 0);
+			const gchar *mname = (const gchar *)sqlite3_column_text(stmt, 1);
+			if (cname && *cname)
+				disp_name = g_strdup(cname);
+			else if (mname && *mname)
+				disp_name = g_strdup(mname);
+		}
+		sqlite3_finalize(stmt);
+	}
+	return disp_name;
+}
+
+gchar *db_get_model_display_name_by_provider_and_model(const gchar *provider, const gchar *model_name)
+{
+	if (!provider || !*provider || !model_name || !*model_name)
+		return NULL;
+
+	gchar *cname = db_get_model_combo_name(provider, model_name);
+	if (cname && *cname)
+		return cname;
+	g_free(cname);
+
+	return g_strdup(model_name);
+}
+
+gboolean db_model_rename_provider(const gchar *old_name, const gchar *new_name)
+{
+	if (!old_name || !*old_name || !new_name || !*new_name)
+		return FALSE;
+
+	if (!db_handle && !db_init())
+		return FALSE;
+
+	const char *sql = "UPDATE ai_models SET provider = ? WHERE provider = ?;";
+	sqlite3_stmt *stmt = NULL;
+	gboolean ok = FALSE;
+
+	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		sqlite3_bind_text(stmt, 1, new_name, -1, SQLITE_TRANSIENT);
+		sqlite3_bind_text(stmt, 2, old_name, -1, SQLITE_TRANSIENT);
+		if (sqlite3_step(stmt) == SQLITE_DONE)
+			ok = TRUE;
+		sqlite3_finalize(stmt);
+	}
+	return ok;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1606,6 +1735,41 @@ GList *db_message_list_by_conversation(gint64 conversation_id)
 		sqlite3_finalize(stmt);
 	}
 	return list;
+}
+
+AIMessageInfo *db_message_get(gint64 message_id)
+{
+	if (!db_handle && !db_init())
+		return NULL;
+
+	const char *sql = "SELECT id, conversation_id, role, content, ai_model_id, \"1st_timestamp\", \"2nd_timestamp\", status, attach_list FROM messages WHERE id = ? LIMIT 1;";
+	sqlite3_stmt *stmt = NULL;
+	AIMessageInfo *info = NULL;
+
+	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		sqlite3_bind_int64(stmt, 1, message_id);
+		if (sqlite3_step(stmt) == SQLITE_ROW)
+		{
+			info = g_new0(AIMessageInfo, 1);
+			info->id = sqlite3_column_int64(stmt, 0);
+			info->conversation_id = sqlite3_column_int64(stmt, 1);
+			info->role = sqlite3_column_int(stmt, 2);
+			info->content = g_strdup((const gchar *)sqlite3_column_text(stmt, 3));
+			if (sqlite3_column_type(stmt, 4) != SQLITE_NULL)
+				info->ai_model_id = sqlite3_column_int(stmt, 4);
+			else
+				info->ai_model_id = 0;
+			info->first_timestamp = sqlite3_column_int64(stmt, 5);
+			if (sqlite3_column_type(stmt, 6) != SQLITE_NULL)
+				info->second_timestamp = sqlite3_column_int64(stmt, 6);
+			info->status = sqlite3_column_int(stmt, 7);
+			if (sqlite3_column_type(stmt, 8) != SQLITE_NULL)
+				info->attach_list = g_strdup((const gchar *)sqlite3_column_text(stmt, 8));
+		}
+		sqlite3_finalize(stmt);
+	}
+	return info;
 }
 
 void db_free_message_info(AIMessageInfo *info)

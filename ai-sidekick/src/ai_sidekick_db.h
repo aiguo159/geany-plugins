@@ -62,6 +62,7 @@ typedef struct {
 	gint id;
 	gchar *provider;
 	gchar *model_name;
+	gchar *combo_name;
 	gint64 created_at;
 } AIModelInfo;
 
@@ -120,6 +121,11 @@ gint db_get_model_id(const gchar *provider, const gchar *model_name);
 AIModelInfo *db_get_model_by_id(gint model_id);
 void db_free_model_info(AIModelInfo *info);
 void update_active_model_id(const gchar *provider, const gchar *model_name);
+gboolean db_set_model_combo_name(const gchar *provider, const gchar *model_name, const gchar *combo_name);
+gchar *db_get_model_combo_name(const gchar *provider, const gchar *model_name);
+gchar *db_get_model_display_name(gint model_id);
+gchar *db_get_model_display_name_by_provider_and_model(const gchar *provider, const gchar *model_name);
+gboolean db_model_rename_provider(const gchar *old_name, const gchar *new_name);
 
 /* Conversations (formerly Sessions) */
 gint64 db_conversation_create(const gchar *title);
@@ -174,6 +180,7 @@ gboolean db_message_update_status(gint64 message_id, gint status);
 gboolean db_message_update_tokens(gint64 message_id, gint64 first_token_ts, gint64 last_token_ts);
 gboolean db_message_mark_sent(gint64 message_id, gint64 sent_time_ms);
 GList *db_message_list_by_conversation(gint64 conversation_id);
+AIMessageInfo *db_message_get(gint64 message_id);
 void db_free_message_info(AIMessageInfo *info);
 void db_free_message_list(GList *list);
 
