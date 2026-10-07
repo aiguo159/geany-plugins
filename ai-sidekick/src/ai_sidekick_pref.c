@@ -1048,7 +1048,19 @@ static void reload_provider_combo(void)
 	{
 		AIProviderConfig *p = (AIProviderConfig *)l->data;
 		gboolean sens = p->check_passed;
-		gchar *disp = sens ? g_strdup(p->name) : g_strdup_printf("%s [Check Failed]", p->name);
+		gchar *disp;
+
+		if (!sens)
+		{
+			if (p->auth_type == AI_AUTH_API_KEY && (!p->api_key || !*p->api_key))
+				disp = g_strdup_printf("%s [Missing API key]", p->name);
+			else
+				disp = g_strdup_printf("%s [Check Failed]", p->name);
+		}
+		else
+		{
+			disp = g_strdup(p->name);
+		}
 
 		gtk_list_store_append(store, &iter);
 		gtk_list_store_set(store, &iter,

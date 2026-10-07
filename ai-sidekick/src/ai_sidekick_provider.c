@@ -37,11 +37,90 @@ GList *copy_string_list(GList *src)
 	return res;
 }
 
-AIProviderConfig *ai_provider_config_new(const gchar *name, const gchar *type, const gchar *api_key_str, const gchar *host_str)
+const gchar *ai_auth_type_to_string(AIAuthType auth_type)
+{
+	switch (auth_type)
+	{
+		case AI_AUTH_NONE:
+			return "none";
+		case AI_AUTH_API_KEY:
+			return "api_key";
+		case AI_AUTH_OAUTH:
+			return "oauth";
+		default:
+			return "none";
+	}
+}
+
+AIAuthType ai_auth_type_from_string(const gchar *str)
+{
+	if (!str || !*str)
+		return AI_AUTH_NONE;
+	if (g_ascii_strcasecmp(str, "none") == 0)
+		return AI_AUTH_NONE;
+	if (g_ascii_strcasecmp(str, "api_key") == 0 || g_ascii_strcasecmp(str, "apikey") == 0)
+		return AI_AUTH_API_KEY;
+	if (g_ascii_strcasecmp(str, "oauth") == 0)
+		return AI_AUTH_OAUTH;
+	return AI_AUTH_NONE;
+}
+
+const gchar *ai_auth_type_get_display_name(AIAuthType auth_type)
+{
+	switch (auth_type)
+	{
+		case AI_AUTH_NONE:
+			return _("None");
+		case AI_AUTH_API_KEY:
+			return _("API Key");
+		case AI_AUTH_OAUTH:
+			return _("OAuth");
+		default:
+			return _("None");
+	}
+}
+
+guint ai_provider_get_supported_auth_types(const gchar *type)
+{
+	if (!type)
+		return AI_AUTH_API_KEY;
+
+	if (g_strcmp0(type, "OpenAI-compatible") == 0)
+	{
+		return (AI_AUTH_NONE | AI_AUTH_API_KEY);
+	}
+	/* All providers except OpenAI-compatible require API_KEY */
+	return AI_AUTH_API_KEY;
+}
+
+AIAuthType ai_provider_get_default_auth_type(const gchar *type)
+{
+	if (g_strcmp0(type, "OpenAI-compatible") == 0)
+		return AI_AUTH_NONE;
+	return AI_AUTH_API_KEY;
+}
+
+gboolean ai_provider_requires_api_key(const AIProviderConfig *prov)
+{
+	if (!prov)
+		return FALSE;
+	return (prov->auth_type == AI_AUTH_API_KEY);
+}
+
+AIAuthType ai_sidekick_get_provider_auth_type(const gchar *name)
+{
+	AIProviderConfig *p = ai_provider_find_by_name(name);
+	if (p)
+		return p->auth_type;
+	return AI_AUTH_API_KEY;
+}
+
+AIProviderConfig *ai_provider_config_new_with_auth(const gchar *name, const gchar *type, AIAuthType auth_type, const gchar *api_key_str, const gchar *host_str)
 {
 	AIProviderConfig *p = g_new0(AIProviderConfig, 1);
 	p->name = g_strdup(name ? name : "");
 	p->type = g_strdup(type ? type : "OpenAI-compatible");
+	p->auth_type = auth_type;
 	p->api_key = g_strdup(api_key_str ? api_key_str : "");
 	p->host = g_strdup(host_str ? host_str : "");
 	p->check_passed = TRUE;
@@ -49,6 +128,17 @@ AIProviderConfig *ai_provider_config_new(const gchar *name, const gchar *type, c
 	p->allowed_models = NULL;
 	p->selected_model = NULL;
 	return p;
+}
+
+AIProviderConfig *ai_provider_config_new(const gchar *name, const gchar *type, const gchar *api_key_str, const gchar *host_str)
+{
+	AIAuthType default_auth;
+	if (g_strcmp0(type, "OpenAI-compatible") == 0 && (!api_key_str || !*api_key_str))
+		default_auth = AI_AUTH_NONE;
+	else
+		default_auth = AI_AUTH_API_KEY;
+
+	return ai_provider_config_new_with_auth(name, type, default_auth, api_key_str, host_str);
 }
 
 void ai_provider_config_free(AIProviderConfig *prov)
@@ -274,6 +364,19 @@ void ai_providers_load(GKeyFile *kf)
 					gchar *sel_model = g_key_file_get_string(kf, grp, "selected_model", NULL);
 
 					AIProviderConfig *p = ai_provider_config_new(name, type, key, host);
+					gchar *auth_type_str = g_key_file_get_string(kf, grp, "auth_type", NULL);
+					if (auth_type_str && *auth_type_str)
+					{
+						p->auth_type = ai_auth_type_from_string(auth_type_str);
+						g_free(auth_type_str);
+					}
+					else
+					{
+						if (g_strcmp0(p->type, "OpenAI-compatible") == 0 && (!p->api_key || !*p->api_key))
+							p->auth_type = AI_AUTH_NONE;
+						else
+							p->auth_type = AI_AUTH_API_KEY;
+					}
 					p->check_passed = check_passed;
 					p->models = split_comma_list(models_str);
 					if (!p->models)
@@ -335,6 +438,10 @@ void ai_providers_load(GKeyFile *kf)
 					g_key_file_get_string(kf, "general", "openai_compatible_host", NULL) : NULL;
 
 				AIProviderConfig *p = ai_provider_config_new(bname, bname, kval, hval);
+				if (g_strcmp0(bname, "OpenAI-compatible") == 0 && (!p->api_key || !*p->api_key))
+					p->auth_type = AI_AUTH_NONE;
+				else
+					p->auth_type = AI_AUTH_API_KEY;
 				p->check_passed = TRUE;
 				p->models = split_comma_list(mval);
 				if (!p->models)
@@ -374,6 +481,7 @@ void ai_providers_save(GKeyFile *kf)
 
 		gchar *grp = g_strdup_printf("provider_%s", p->name);
 		g_key_file_set_string(kf, grp, "type", p->type ? p->type : "");
+		g_key_file_set_string(kf, grp, "auth_type", ai_auth_type_to_string(p->auth_type));
 		g_key_file_set_string(kf, grp, "api_key", p->api_key ? p->api_key : "");
 		g_key_file_set_string(kf, grp, "host", p->host ? p->host : "");
 		g_key_file_set_boolean(kf, grp, "check_passed", p->check_passed);
@@ -643,6 +751,9 @@ typedef struct {
 	GtkWidget *name_entry;
 	GtkWidget *host_label;
 	GtkWidget *host_entry;
+	GtkWidget *auth_label;
+	GtkWidget *auth_combo;
+	GtkWidget *key_label;
 	GtkWidget *key_entry;
 	GtkWidget *check_btn;
 	GtkWidget *status_icon;
@@ -708,15 +819,24 @@ static void on_add_check_clicked(GtkButton *btn, gpointer user_data)
 	(void)btn;
 	AddDialogData *data = (AddDialogData *)user_data;
 	const gchar *type = gtk_combo_box_get_active_id(GTK_COMBO_BOX(data->type_combo));
+	const gchar *auth_id = gtk_combo_box_get_active_id(GTK_COMBO_BOX(data->auth_combo));
+	AIAuthType auth = ai_auth_type_from_string(auth_id);
 	const gchar *key = gtk_entry_get_text(GTK_ENTRY(data->key_entry));
 	const gchar *host = gtk_entry_get_text(GTK_ENTRY(data->host_entry));
 
 	if (!type)
 		return;
 
+	if (auth == AI_AUTH_API_KEY && (!key || !*key))
+	{
+		gtk_image_set_from_icon_name(GTK_IMAGE(data->status_icon), "dialog-warning", GTK_ICON_SIZE_BUTTON);
+		gtk_label_set_text(GTK_LABEL(data->status_label), _("Missing API key"));
+		return;
+	}
+
 	gtk_widget_set_sensitive(data->check_btn, FALSE);
 	gtk_image_set_from_icon_name(GTK_IMAGE(data->status_icon), "view-refresh-symbolic", GTK_ICON_SIZE_BUTTON);
-	gtk_label_set_text(GTK_LABEL(data->status_label), "Checking connection...");
+	gtk_label_set_text(GTK_LABEL(data->status_label), _("Checking connection..."));
 
 	if (data->cancellable)
 	{
@@ -729,6 +849,49 @@ static void on_add_check_clicked(GtkButton *btn, gpointer user_data)
 	                                    on_add_check_done, data);
 }
 
+static void on_add_auth_changed(GtkComboBox *combo, gpointer user_data)
+{
+	AddDialogData *data = (AddDialogData *)user_data;
+	const gchar *auth_id = gtk_combo_box_get_active_id(combo);
+	AIAuthType auth = ai_auth_type_from_string(auth_id);
+	gboolean needs_key = (auth == AI_AUTH_API_KEY);
+
+	gtk_widget_set_sensitive(data->key_entry, needs_key);
+	if (!needs_key)
+		gtk_entry_set_text(GTK_ENTRY(data->key_entry), "");
+}
+
+static void update_add_auth_options(AddDialogData *data, const gchar *type)
+{
+	g_signal_handlers_block_by_func(data->auth_combo, G_CALLBACK(on_add_auth_changed), data);
+	gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(data->auth_combo));
+
+	guint supported = ai_provider_get_supported_auth_types(type);
+	guint count = 0;
+	if (supported & AI_AUTH_NONE)
+	{
+		gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(data->auth_combo), "none", _("None"));
+		count++;
+	}
+	if (supported & AI_AUTH_API_KEY)
+	{
+		gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(data->auth_combo), "api_key", _("API Key"));
+		count++;
+	}
+	if (supported & AI_AUTH_OAUTH)
+	{
+		gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(data->auth_combo), "oauth", _("OAuth"));
+		count++;
+	}
+
+	AIAuthType def_auth = ai_provider_get_default_auth_type(type);
+	gtk_combo_box_set_active_id(GTK_COMBO_BOX(data->auth_combo), ai_auth_type_to_string(def_auth));
+	gtk_widget_set_sensitive(data->auth_combo, (count > 1));
+
+	g_signal_handlers_unblock_by_func(data->auth_combo, G_CALLBACK(on_add_auth_changed), data);
+	on_add_auth_changed(GTK_COMBO_BOX(data->auth_combo), data);
+}
+
 static void on_add_type_changed(GtkComboBox *combo, gpointer user_data)
 {
 	AddDialogData *data = (AddDialogData *)user_data;
@@ -739,6 +902,8 @@ static void on_add_type_changed(GtkComboBox *combo, gpointer user_data)
 	gboolean is_compat = (g_strcmp0(type, "OpenAI-compatible") == 0);
 	gtk_widget_set_visible(data->host_label, is_compat);
 	gtk_widget_set_visible(data->host_entry, is_compat);
+
+	update_add_auth_options(data, type);
 
 	const gchar *cur_name = gtk_entry_get_text(GTK_ENTRY(data->name_entry));
 	if (!cur_name || !*cur_name || (data->last_default_name && g_strcmp0(cur_name, data->last_default_name) == 0))
@@ -772,7 +937,7 @@ gboolean show_add_provider_dialog(GtkWindow *parent,
 	                                          _("_Cancel"), GTK_RESPONSE_CANCEL,
 	                                          _("_Save"), GTK_RESPONSE_OK,
 	                                          NULL);
-	gtk_window_set_default_size(GTK_WINDOW(data.dialog), 480, 260);
+	gtk_window_set_default_size(GTK_WINDOW(data.dialog), 480, 290);
 
 	GtkWidget *content_area = gtk_dialog_get_content_area(GTK_DIALOG(data.dialog));
 	GtkWidget *grid = gtk_grid_new();
@@ -803,9 +968,14 @@ gboolean show_add_provider_dialog(GtkWindow *parent,
 	gtk_entry_set_text(GTK_ENTRY(data.host_entry), "http://localhost:11434");
 	gtk_widget_set_hexpand(data.host_entry, TRUE);
 
+	/* Auth Type */
+	data.auth_label = gtk_label_new(_("Auth Type:"));
+	gtk_widget_set_halign(data.auth_label, GTK_ALIGN_START);
+	data.auth_combo = gtk_combo_box_text_new();
+
 	/* API Key */
-	GtkWidget *key_label = gtk_label_new(_("API Key:"));
-	gtk_widget_set_halign(key_label, GTK_ALIGN_START);
+	data.key_label = gtk_label_new(_("API Key:"));
+	gtk_widget_set_halign(data.key_label, GTK_ALIGN_START);
 	data.key_entry = gtk_entry_new();
 	gtk_widget_set_hexpand(data.key_entry, TRUE);
 
@@ -824,13 +994,16 @@ gboolean show_add_provider_dialog(GtkWindow *parent,
 	gtk_grid_attach(GTK_GRID(grid), data.name_entry, 1, 1, 1, 1);
 	gtk_grid_attach(GTK_GRID(grid), data.host_label, 0, 2, 1, 1);
 	gtk_grid_attach(GTK_GRID(grid), data.host_entry, 1, 2, 1, 1);
-	gtk_grid_attach(GTK_GRID(grid), key_label, 0, 3, 1, 1);
-	gtk_grid_attach(GTK_GRID(grid), data.key_entry, 1, 3, 1, 1);
-	gtk_grid_attach(GTK_GRID(grid), check_box, 1, 4, 1, 1);
+	gtk_grid_attach(GTK_GRID(grid), data.auth_label, 0, 3, 1, 1);
+	gtk_grid_attach(GTK_GRID(grid), data.auth_combo, 1, 3, 1, 1);
+	gtk_grid_attach(GTK_GRID(grid), data.key_label, 0, 4, 1, 1);
+	gtk_grid_attach(GTK_GRID(grid), data.key_entry, 1, 4, 1, 1);
+	gtk_grid_attach(GTK_GRID(grid), check_box, 1, 5, 1, 1);
 
 	gtk_box_pack_start(GTK_BOX(content_area), grid, TRUE, TRUE, 0);
 
 	g_signal_connect(data.type_combo, "changed", G_CALLBACK(on_add_type_changed), &data);
+	g_signal_connect(data.auth_combo, "changed", G_CALLBACK(on_add_auth_changed), &data);
 	g_signal_connect(data.check_btn, "clicked", G_CALLBACK(on_add_check_clicked), &data);
 
 	gtk_combo_box_set_active_id(GTK_COMBO_BOX(data.type_combo), "Google Gemini");
@@ -845,6 +1018,8 @@ gboolean show_add_provider_dialog(GtkWindow *parent,
 			break;
 
 		const gchar *type = gtk_combo_box_get_active_id(GTK_COMBO_BOX(data.type_combo));
+		const gchar *auth_id = gtk_combo_box_get_active_id(GTK_COMBO_BOX(data.auth_combo));
+		AIAuthType auth_type = ai_auth_type_from_string(auth_id);
 		const gchar *name_raw = gtk_entry_get_text(GTK_ENTRY(data.name_entry));
 		gchar *name = g_strstrip(g_strdup(name_raw));
 		const gchar *key = gtk_entry_get_text(GTK_ENTRY(data.key_entry));
@@ -875,7 +1050,7 @@ gboolean show_add_provider_dialog(GtkWindow *parent,
 		}
 
 		gchar *dup_key_provider = NULL;
-		if (key && *key && ai_provider_key_pair_exists(type, key, NULL, &dup_key_provider))
+		if (auth_type == AI_AUTH_API_KEY && key && *key && ai_provider_key_pair_exists(type, key, NULL, &dup_key_provider))
 		{
 			GtkWidget *warn_diag = gtk_message_dialog_new(GTK_WINDOW(data.dialog),
 				GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
@@ -892,7 +1067,7 @@ gboolean show_add_provider_dialog(GtkWindow *parent,
 			}
 		}
 
-		AIProviderConfig *prov = ai_provider_config_new(name, type, key, host);
+		AIProviderConfig *prov = ai_provider_config_new_with_auth(name, type, auth_type, key, host);
 		g_free(name);
 		prov->check_passed = data.check_passed;
 		if (data.checked_models)
@@ -1059,8 +1234,24 @@ static void reload_provider_tree(ManageDialogData *data, const gchar *select_nam
 		GtkTreeIter iter;
 		gtk_list_store_append(data->prov_store, &iter);
 
-		const gchar *status_txt = p->check_passed ? _("Passed") : _("Check Failed");
-		const gchar *color = p->check_passed ? "#2e7d32" : "#c62828";
+		const gchar *status_txt;
+		const gchar *color;
+
+		if (p->auth_type == AI_AUTH_API_KEY && (!p->api_key || !*p->api_key))
+		{
+			status_txt = _("Missing API key");
+			color = "#d97706";
+		}
+		else if (p->check_passed)
+		{
+			status_txt = _("Passed");
+			color = "#2e7d32";
+		}
+		else
+		{
+			status_txt = _("Check Failed");
+			color = "#c62828";
+		}
 
 		gtk_list_store_set(data->prov_store, &iter,
 		                   PROV_COL_NAME, p->name,
@@ -1283,6 +1474,19 @@ static void on_manage_recheck_clicked(GtkButton *btn, gpointer user_data)
 	if (!data->selected_prov)
 		return;
 
+	if (data->selected_prov->auth_type == AI_AUTH_API_KEY &&
+	    (!data->selected_prov->api_key || !*data->selected_prov->api_key))
+	{
+		GtkWidget *warn = gtk_message_dialog_new(GTK_WINDOW(data->dialog),
+			GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+			GTK_MESSAGE_WARNING,
+			GTK_BUTTONS_OK,
+			_("Cannot check provider: API key is missing.\nPlease edit the provider to set an API key."));
+		gtk_dialog_run(GTK_DIALOG(warn));
+		gtk_widget_destroy(warn);
+		return;
+	}
+
 	gtk_widget_set_sensitive(data->recheck_btn, FALSE);
 
 	if (data->cancellable)
@@ -1367,6 +1571,14 @@ static void on_manage_rename_clicked(GtkButton *btn, gpointer user_data)
 	gtk_widget_destroy(diag);
 }
 
+static void on_edit_key_auth_changed(GtkComboBox *combo, gpointer user_data)
+{
+	GtkWidget *key_entry = GTK_WIDGET(user_data);
+	const gchar *auth_id = gtk_combo_box_get_active_id(combo);
+	AIAuthType auth = ai_auth_type_from_string(auth_id);
+	gtk_widget_set_sensitive(key_entry, (auth == AI_AUTH_API_KEY));
+}
+
 static void on_manage_edit_key_clicked(GtkButton *btn, gpointer user_data)
 {
 	(void)btn;
@@ -1421,6 +1633,36 @@ static void on_manage_edit_key_clicked(GtkButton *btn, gpointer user_data)
 		row++;
 	}
 
+	/* Auth Type */
+	GtkWidget *auth_label = gtk_label_new(_("Auth Type:"));
+	gtk_widget_set_halign(auth_label, GTK_ALIGN_START);
+	GtkWidget *auth_combo = gtk_combo_box_text_new();
+
+	guint supported = ai_provider_get_supported_auth_types(prov->type);
+	guint count = 0;
+	if (supported & AI_AUTH_NONE)
+	{
+		gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(auth_combo), "none", _("None"));
+		count++;
+	}
+	if (supported & AI_AUTH_API_KEY)
+	{
+		gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(auth_combo), "api_key", _("API Key"));
+		count++;
+	}
+	if (supported & AI_AUTH_OAUTH)
+	{
+		gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(auth_combo), "oauth", _("OAuth"));
+		count++;
+	}
+
+	gtk_combo_box_set_active_id(GTK_COMBO_BOX(auth_combo), ai_auth_type_to_string(prov->auth_type));
+	gtk_widget_set_sensitive(auth_combo, (count > 1));
+
+	gtk_grid_attach(GTK_GRID(grid), auth_label, 0, row, 1, 1);
+	gtk_grid_attach(GTK_GRID(grid), auth_combo, 1, row, 1, 1);
+	row++;
+
 	GtkWidget *key_label = gtk_label_new(_("API Key:"));
 	gtk_widget_set_halign(key_label, GTK_ALIGN_START);
 	GtkWidget *key_entry = gtk_entry_new();
@@ -1431,15 +1673,29 @@ static void on_manage_edit_key_clicked(GtkButton *btn, gpointer user_data)
 	gtk_grid_attach(GTK_GRID(grid), key_entry, 1, row, 1, 1);
 	row++;
 
+	g_signal_connect(auth_combo, "changed", G_CALLBACK(on_edit_key_auth_changed), key_entry);
+	on_edit_key_auth_changed(GTK_COMBO_BOX(auth_combo), key_entry);
+
 	gtk_box_pack_start(GTK_BOX(area), grid, TRUE, TRUE, 0);
 	gtk_widget_show_all(area);
 
 	gint resp = gtk_dialog_run(GTK_DIALOG(diag));
 	if (resp == GTK_RESPONSE_OK)
 	{
-		const gchar *new_key = gtk_entry_get_text(GTK_ENTRY(key_entry));
-		g_free(prov->api_key);
-		prov->api_key = g_strdup(new_key ? new_key : "");
+		const gchar *new_auth_id = gtk_combo_box_get_active_id(GTK_COMBO_BOX(auth_combo));
+		prov->auth_type = ai_auth_type_from_string(new_auth_id);
+
+		if (prov->auth_type == AI_AUTH_NONE)
+		{
+			g_free(prov->api_key);
+			prov->api_key = g_strdup("");
+		}
+		else
+		{
+			const gchar *new_key = gtk_entry_get_text(GTK_ENTRY(key_entry));
+			g_free(prov->api_key);
+			prov->api_key = g_strdup(new_key ? new_key : "");
+		}
 
 		if (is_compat && host_entry)
 		{
@@ -1459,6 +1715,7 @@ static void on_manage_edit_key_clicked(GtkButton *btn, gpointer user_data)
 			}
 		}
 
+		reload_provider_tree(data, prov->name);
 		save_config();
 		if (data->on_updated)
 			data->on_updated(data->user_data);

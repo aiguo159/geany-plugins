@@ -26,6 +26,13 @@
 #include <glib.h>
 #include <libsoup/soup.h>
 
+typedef enum {
+	AI_AUTH_UNKNOWN = 0,
+	AI_AUTH_NONE    = 1 << 0,
+	AI_AUTH_API_KEY = 1 << 1,
+	AI_AUTH_OAUTH   = 1 << 2   /* Reserved for future OAuth login */
+} AIAuthType;
+
 typedef struct _AIProviderConfig {
 	gchar *name;             /* User-specified unique display name */
 	gchar *type;             /* Protocol: "Google Gemini", "OpenAI", "Claude", "Kimi", "OpenAI-compatible" */
@@ -35,12 +42,23 @@ typedef struct _AIProviderConfig {
 	GList *models;           /* GList of gchar* model names */
 	GList *allowed_models;   /* GList of gchar* allowed model names; if NULL, all models are allowed */
 	gchar *selected_model;   /* Currently selected model */
+	AIAuthType auth_type;    /* Configured auth type: AI_AUTH_NONE, AI_AUTH_API_KEY, etc. */
 } AIProviderConfig;
 
 extern GList *provider_configs;
 
+/* Authentication types */
+const gchar *ai_auth_type_to_string(AIAuthType auth_type);
+AIAuthType   ai_auth_type_from_string(const gchar *str);
+const gchar *ai_auth_type_get_display_name(AIAuthType auth_type);
+guint        ai_provider_get_supported_auth_types(const gchar *type);
+AIAuthType   ai_provider_get_default_auth_type(const gchar *type);
+gboolean     ai_provider_requires_api_key(const AIProviderConfig *prov);
+AIAuthType   ai_sidekick_get_provider_auth_type(const gchar *name);
+
 /* Lifecycle and accessors */
 AIProviderConfig *ai_provider_config_new(const gchar *name, const gchar *type, const gchar *api_key, const gchar *host);
+AIProviderConfig *ai_provider_config_new_with_auth(const gchar *name, const gchar *type, AIAuthType auth_type, const gchar *api_key, const gchar *host);
 void ai_provider_config_free(AIProviderConfig *prov);
 void ai_providers_clear(void);
 void ai_provider_add(AIProviderConfig *prov);

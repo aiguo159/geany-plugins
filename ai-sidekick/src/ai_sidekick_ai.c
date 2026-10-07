@@ -518,9 +518,12 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 			url = g_strdup_printf("http://%s/v1/chat/completions", h);
 
 		msg = soup_message_new("POST", url);
-		gchar *auth_header = g_strdup_printf("Bearer %s", key ? key : "");
-		soup_message_headers_append(soup_message_get_request_headers(msg), "Authorization", auth_header);
-		g_free(auth_header);
+		if (key && *key)
+		{
+			gchar *auth_header = g_strdup_printf("Bearer %s", key);
+			soup_message_headers_append(soup_message_get_request_headers(msg), "Authorization", auth_header);
+			g_free(auth_header);
+		}
 
 		JsonBuilder *builder = json_builder_new();
 		json_builder_begin_object(builder);

@@ -4,6 +4,34 @@ All notable changes, feature additions, and key bug fixes for the AI-Sidekick Ge
 
 ---
 
+## [0.1.5] - 2026-10-06
+
+### Added
+- **Explicit Provider Authentication Type Architecture (`auth_type`)**:
+  - Added explicit `auth_type` attribute to `AIProviderConfig` with extensible bitmask enumeration:
+    - `AI_AUTH_NONE` (`1 << 0`): No authentication required (e.g. local Ollama / vLLM deployments).
+    - `AI_AUTH_API_KEY` (`1 << 1`): Traditional API key required (Bearer token or provider-specific headers).
+    - `AI_AUTH_OAUTH` (`1 << 2`): Reserved for upcoming OAuth login authentication without architectural re-work.
+  - **Provider-Specific Auth Constraints**:
+    - All cloud AI providers (Google Gemini, OpenAI, Anthropic Claude, Moonshot Kimi) strictly enforce `auth_type = AI_AUTH_API_KEY`.
+    - Custom OpenAI-compatible endpoints support flexible auth configurations (`AI_AUTH_NONE` or `AI_AUTH_API_KEY`).
+  - **Dynamic Auth Selection in Provider Dialogs**:
+    - "Add AI Provider" dialog features an "Auth Type" selector dynamically populating available schemes according to provider protocol. Selecting "None" disables and clears the API Key field.
+    - "Edit Key" dialog in Manage Providers supports switching authentication modes for supported providers (e.g., toggling an OpenAI-compatible endpoint between None and API Key).
+  - **Intuitive Status Reporting ("Missing API key")**:
+    - In "Manage AI Providers" dialog, if a provider's `auth_type` is `API_KEY` but no key is configured, the Status column displays `"Missing API key"` in amber/orange warning text (`#d97706`) rather than misleading `"Check Failed"`.
+    - Clicking "Recheck" on a provider with a missing API key presents an informative dialog explaining the missing key rather than issuing an invalid network request.
+    - In Preferences provider drop-down combo box, unpassed providers missing an API key display `[Missing API key]` while remaining protected from accidental selection.
+  - **Smart Request Header Construction**:
+    - OpenAI-compatible chat requests omit the `Authorization: Bearer` header when no key is configured (`auth_type = AI_AUTH_NONE`), ensuring compatibility with strict local servers.
+  - **Full KeyFile Persistence & Backward Compatibility**:
+    - Serializes `auth_type = none | api_key | oauth` in plugin configuration files.
+    - Seamlessly migrates existing legacy configurations without data loss.
+  - **Integration Test Suite Extension**:
+    - Added comprehensive integration tests in `test_multi_provider_management.c` validating enum conversions, provider requirements, "Missing API key" UI status indicators in tree view and dropdowns, and KeyFile persistence round-trips.
+
+---
+
 ## [0.1.4] - 2026-10-06
 
 ### Added

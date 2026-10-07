@@ -16,6 +16,13 @@
 #include <gmodule.h>
 #include <libsoup/soup.h>
 
+typedef enum {
+	AI_AUTH_UNKNOWN = 0,
+	AI_AUTH_NONE    = 1 << 0,
+	AI_AUTH_API_KEY = 1 << 1,
+	AI_AUTH_OAUTH   = 1 << 2
+} AIAuthType;
+
 typedef struct _AIProviderConfig {
 	gchar *name;
 	gchar *type;
@@ -25,6 +32,7 @@ typedef struct _AIProviderConfig {
 	GList *models;
 	GList *allowed_models;
 	gchar *selected_model;
+	AIAuthType auth_type;
 } AIProviderConfig;
 
 typedef GtkWidget *(*PluginConfigureFunc)(GtkDialog *dialog);
@@ -41,6 +49,14 @@ typedef void (*AIProviderConfigFreeFunc)(AIProviderConfig *prov);
 typedef const gchar *(*AISidekickGetProviderTypeFunc)(const gchar *name_or_type);
 typedef const gchar *(*AISidekickGetProviderHostFunc)(const gchar *name);
 typedef void (*ShowManageProvidersDialogFunc)(GtkWindow *parent, SoupSession *session, void *on_updated, gpointer user_data);
+typedef const gchar *(*AIAuthTypeToStringFunc)(AIAuthType auth_type);
+typedef AIAuthType (*AIAuthTypeFromStringFunc)(const gchar *str);
+typedef const gchar *(*AIAuthTypeGetDisplayNameFunc)(AIAuthType auth_type);
+typedef guint (*AIProviderGetSupportedAuthTypesFunc)(const gchar *type);
+typedef AIAuthType (*AIProviderGetDefaultAuthTypeFunc)(const gchar *type);
+typedef gboolean (*AIProviderRequiresApiKeyFunc)(const AIProviderConfig *prov);
+typedef AIAuthType (*AISidekickGetProviderAuthTypeFunc)(const gchar *name);
+typedef AIProviderConfig *(*AIProviderConfigNewWithAuthFunc)(const gchar *name, const gchar *type, AIAuthType auth_type, const gchar *api_key, const gchar *host);
 
 static gboolean has_api_key_or_host_entry(GtkWidget *w)
 {
@@ -136,6 +152,80 @@ static gboolean on_manage_inspect(gpointer user_data)
 	return G_SOURCE_REMOVE;
 }
 
+typedef struct {
+	gboolean inspected;
+	gboolean found_missing_key_status;
+	gboolean found_passed_status;
+} ManageAuthInspectData;
+
+static gboolean on_manage_auth_inspect(gpointer user_data)
+{
+	ManageAuthInspectData *data = (ManageAuthInspectData *)user_data;
+	GList *toplevels = gtk_window_list_toplevels();
+	for (GList *tl = toplevels; tl != NULL; tl = tl->next)
+	{
+		GtkWidget *w = GTK_WIDGET(tl->data);
+		if (GTK_IS_DIALOG(w))
+		{
+			const gchar *title = gtk_window_get_title(GTK_WINDOW(w));
+			if (title && strstr(title, "Manage AI Providers"))
+			{
+				GList *trees = NULL;
+				GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(w));
+				GList *queue = g_list_append(NULL, content);
+				while (queue)
+				{
+					GtkWidget *cur = GTK_WIDGET(queue->data);
+					queue = g_list_delete_link(queue, queue);
+					if (GTK_IS_TREE_VIEW(cur))
+						trees = g_list_append(trees, cur);
+					else if (GTK_IS_CONTAINER(cur))
+					{
+						GList *ch = gtk_container_get_children(GTK_CONTAINER(cur));
+						queue = g_list_concat(queue, ch);
+					}
+				}
+
+				if (trees)
+				{
+					GtkTreeView *prov_tree = GTK_TREE_VIEW(trees->data);
+					GtkTreeModel *t_model = gtk_tree_view_get_model(prov_tree);
+					GtkTreeIter t_iter;
+					if (gtk_tree_model_get_iter_first(t_model, &t_iter))
+					{
+						do {
+							gchar *p_name = NULL;
+							gchar *p_status = NULL;
+							gtk_tree_model_get(t_model, &t_iter, 0, &p_name, 2, &p_status, -1);
+							if (p_name && g_strcmp0(p_name, "Gemini Missing Key") == 0)
+							{
+								g_print("Status for 'Gemini Missing Key': '%s'\n", p_status);
+								if (p_status && g_strcmp0(p_status, "Missing API key") == 0)
+									data->found_missing_key_status = TRUE;
+							}
+							if (p_name && g_strcmp0(p_name, "Ollama Local NoKey") == 0)
+							{
+								g_print("Status for 'Ollama Local NoKey': '%s'\n", p_status);
+								if (p_status && g_strcmp0(p_status, "Passed") == 0)
+									data->found_passed_status = TRUE;
+							}
+							g_free(p_name);
+							g_free(p_status);
+						} while (gtk_tree_model_iter_next(t_model, &t_iter));
+					}
+					g_list_free(trees);
+				}
+
+				data->inspected = TRUE;
+				gtk_dialog_response(GTK_DIALOG(w), GTK_RESPONSE_CLOSE);
+				break;
+			}
+		}
+	}
+	g_list_free(toplevels);
+	return G_SOURCE_REMOVE;
+}
+
 int main(int argc, char *argv[])
 {
 	gtk_init(&argc, &argv);
@@ -195,6 +285,33 @@ int main(int argc, char *argv[])
 	g_module_symbol(mod, "provider_configs", (gpointer*)&provider_configs_ptr);
 	g_module_symbol(mod, "ai_provider", (gpointer*)&ai_provider_ptr);
 	g_module_symbol(mod, "config_file", (gpointer*)&config_file_ptr);
+
+	AIAuthTypeToStringFunc auth_type_to_str = NULL;
+	AIAuthTypeFromStringFunc auth_type_from_str = NULL;
+	AIAuthTypeGetDisplayNameFunc auth_type_get_disp = NULL;
+	AIProviderGetSupportedAuthTypesFunc get_supported_auth = NULL;
+	AIProviderGetDefaultAuthTypeFunc get_default_auth = NULL;
+	AIProviderRequiresApiKeyFunc req_api_key = NULL;
+	AISidekickGetProviderAuthTypeFunc get_prov_auth = NULL;
+	AIProviderConfigNewWithAuthFunc config_new_with_auth = NULL;
+
+	g_module_symbol(mod, "ai_auth_type_to_string", (gpointer*)&auth_type_to_str);
+	g_module_symbol(mod, "ai_auth_type_from_string", (gpointer*)&auth_type_from_str);
+	g_module_symbol(mod, "ai_auth_type_get_display_name", (gpointer*)&auth_type_get_disp);
+	g_module_symbol(mod, "ai_provider_get_supported_auth_types", (gpointer*)&get_supported_auth);
+	g_module_symbol(mod, "ai_provider_get_default_auth_type", (gpointer*)&get_default_auth);
+	g_module_symbol(mod, "ai_provider_requires_api_key", (gpointer*)&req_api_key);
+	g_module_symbol(mod, "ai_sidekick_get_provider_auth_type", (gpointer*)&get_prov_auth);
+	g_module_symbol(mod, "ai_provider_config_new_with_auth", (gpointer*)&config_new_with_auth);
+
+	g_assert(auth_type_to_str != NULL);
+	g_assert(auth_type_from_str != NULL);
+	g_assert(auth_type_get_disp != NULL);
+	g_assert(get_supported_auth != NULL);
+	g_assert(get_default_auth != NULL);
+	g_assert(req_api_key != NULL);
+	g_assert(get_prov_auth != NULL);
+	g_assert(config_new_with_auth != NULL);
 
 	g_assert(configure_func != NULL);
 	g_assert(providers_load != NULL);
@@ -499,6 +616,120 @@ int main(int argc, char *argv[])
 	g_assert_cmpstr(get_provider_host("Remote vLLM (Offline)"), ==, "http://10.0.0.99:8000");
 
 	g_print("PASS: KeyFile persistence accurately saved and reloaded all provider configs!\n");
+
+	/* -------------------------------------------------------------------------
+	 * Requirement: Explicit auth_type Attribute & "Missing API key" Status
+	 * ------------------------------------------------------------------------- */
+	g_print("\n[TEST 7] Testing auth_type attribute, validation and 'Missing API key' status...\n");
+
+	/* 1. Enum and string conversion helpers */
+	g_assert_cmpstr(auth_type_to_str(AI_AUTH_NONE), ==, "none");
+	g_assert_cmpstr(auth_type_to_str(AI_AUTH_API_KEY), ==, "api_key");
+	g_assert_cmpstr(auth_type_to_str(AI_AUTH_OAUTH), ==, "oauth");
+
+	g_assert_cmpint(auth_type_from_str("none"), ==, AI_AUTH_NONE);
+	g_assert_cmpint(auth_type_from_str("api_key"), ==, AI_AUTH_API_KEY);
+	g_assert_cmpint(auth_type_from_str("apikey"), ==, AI_AUTH_API_KEY);
+	g_assert_cmpint(auth_type_from_str("oauth"), ==, AI_AUTH_OAUTH);
+	g_assert_cmpint(auth_type_from_str("unknown"), ==, AI_AUTH_NONE);
+
+	g_assert_cmpstr(auth_type_get_disp(AI_AUTH_NONE), ==, "None");
+	g_assert_cmpstr(auth_type_get_disp(AI_AUTH_API_KEY), ==, "API Key");
+	g_print("PASS: Auth type serialization and display name helpers verified!\n");
+
+	/* 2. Provider supported auth types */
+	guint gemini_auths = get_supported_auth("Google Gemini");
+	g_assert_cmpuint(gemini_auths, ==, AI_AUTH_API_KEY);
+	guint compat_auths = get_supported_auth("OpenAI-compatible");
+	g_assert_true((compat_auths & AI_AUTH_NONE) != 0);
+	g_assert_true((compat_auths & AI_AUTH_API_KEY) != 0);
+
+	g_assert_cmpint(get_default_auth("Google Gemini"), ==, AI_AUTH_API_KEY);
+	g_assert_cmpint(get_default_auth("OpenAI-compatible"), ==, AI_AUTH_NONE);
+	g_print("PASS: Provider supported and default auth types verified!\n");
+
+	/* 3. Provider requires API key check */
+	AIProviderConfig *p_ollama_none = config_new_with_auth("Ollama Local NoKey", "OpenAI-compatible", AI_AUTH_NONE, NULL, "http://localhost:11434");
+	g_assert_cmpint(p_ollama_none->auth_type, ==, AI_AUTH_NONE);
+	g_assert_false(req_api_key(p_ollama_none));
+	provider_add(p_ollama_none);
+
+	AIProviderConfig *p_gemini_nokey = config_new_with_auth("Gemini Missing Key", "Google Gemini", AI_AUTH_API_KEY, "", NULL);
+	p_gemini_nokey->check_passed = FALSE;
+	g_assert_cmpint(p_gemini_nokey->auth_type, ==, AI_AUTH_API_KEY);
+	g_assert_true(req_api_key(p_gemini_nokey));
+	provider_add(p_gemini_nokey);
+
+	g_assert_cmpint(get_prov_auth("Ollama Local NoKey"), ==, AI_AUTH_NONE);
+	g_assert_cmpint(get_prov_auth("Gemini Missing Key"), ==, AI_AUTH_API_KEY);
+	g_print("PASS: Explicit auth_type assignment and requirements verified!\n");
+
+	/* 4. Verify Manage dialog status shows 'Missing API key' */
+	ManageAuthInspectData auth_data = { FALSE, FALSE, FALSE };
+	g_timeout_add(50, on_manage_auth_inspect, &auth_data);
+	show_manage_dialog(GTK_WINDOW(main_win), NULL, NULL, NULL);
+	while (gtk_events_pending()) gtk_main_iteration();
+
+	g_assert_true(auth_data.inspected);
+	g_assert_true(auth_data.found_missing_key_status);
+	g_assert_true(auth_data.found_passed_status);
+	g_print("PASS: Manage dialog tree Status accurately shows 'Missing API key' (not 'Check Failed')!\n");
+
+	/* 5. Verify Preferences combo box displays '[Missing API key]' */
+	GtkWidget *pref_dlg = gtk_dialog_new_with_buttons("Configure", GTK_WINDOW(main_win),
+		GTK_DIALOG_MODAL, "_OK", GTK_RESPONSE_OK, NULL);
+	GtkWidget *pref_page = configure_func(GTK_DIALOG(pref_dlg));
+	gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(pref_dlg))), pref_page, TRUE, TRUE, 0);
+	gtk_widget_show_all(pref_dlg);
+
+	GtkWidget *pref_combo = find_child_by_type(pref_page, GTK_TYPE_COMBO_BOX);
+	GtkTreeModel *p_model = gtk_combo_box_get_model(GTK_COMBO_BOX(pref_combo));
+	GtkTreeIter p_iter;
+	gboolean found_combo_missing_key = FALSE;
+	if (gtk_tree_model_get_iter_first(p_model, &p_iter))
+	{
+		do {
+			gchar *r_name = NULL;
+			gboolean r_sens = TRUE;
+			gchar *r_disp = NULL;
+			gtk_tree_model_get(p_model, &p_iter, 0, &r_name, 1, &r_sens, 2, &r_disp, -1);
+			if (r_name && g_strcmp0(r_name, "Gemini Missing Key") == 0)
+			{
+				g_print("Preferences combo for 'Gemini Missing Key': Display='%s', Sensitive=%d\n", r_disp, r_sens);
+				if (r_disp && strstr(r_disp, "[Missing API key]") != NULL && !r_sens)
+					found_combo_missing_key = TRUE;
+			}
+			g_free(r_name);
+			g_free(r_disp);
+		} while (gtk_tree_model_iter_next(p_model, &p_iter));
+	}
+	g_assert_true(found_combo_missing_key);
+	g_print("PASS: Preferences provider dropdown displays '[Missing API key]' for provider without key!\n");
+	gtk_widget_destroy(pref_dlg);
+
+	/* 6. Verify KeyFile save and load preserves auth_type */
+	GKeyFile *kf_auth = g_key_file_new();
+	providers_save(kf_auth);
+	gchar *raw_saved_auth = g_key_file_get_string(kf_auth, "provider_Ollama Local NoKey", "auth_type", NULL);
+	g_assert_cmpstr(raw_saved_auth, ==, "none");
+	g_free(raw_saved_auth);
+
+	raw_saved_auth = g_key_file_get_string(kf_auth, "provider_Gemini Missing Key", "auth_type", NULL);
+	g_assert_cmpstr(raw_saved_auth, ==, "api_key");
+	g_free(raw_saved_auth);
+
+	providers_clear();
+	providers_load(kf_auth);
+	g_key_file_free(kf_auth);
+
+	AIProviderConfig *re_none = provider_find_by_name("Ollama Local NoKey");
+	g_assert(re_none != NULL);
+	g_assert_cmpint(re_none->auth_type, ==, AI_AUTH_NONE);
+
+	AIProviderConfig *re_key = provider_find_by_name("Gemini Missing Key");
+	g_assert(re_key != NULL);
+	g_assert_cmpint(re_key->auth_type, ==, AI_AUTH_API_KEY);
+	g_print("PASS: Persistence correctly saved and reloaded auth_type!\n");
 
 	gtk_widget_destroy(main_win);
 	g_module_close(mod);
