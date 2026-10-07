@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" fill="none">
+  <!-- Right-bottom triangle shape -->
+  <path d="M23 25L29 44L43 5" stroke="#22c55e" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Top-left triangle shape -->
+  <path d="M43 5L4 19L23 25" stroke="#166534" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Shared middle line -->
+  <path d="M43 5L23 25" stroke="#166534" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
