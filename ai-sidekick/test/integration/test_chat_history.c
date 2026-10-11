@@ -20,6 +20,7 @@
 #include "../../src/ai_sidekick_history.h"
 #include "../../src/ai_sidekick_db.h"
 #include "../../src/ai_sidekick_viewer.h"
+#include "../../src/ai_sidekick_provider.h"
 
 typedef AiSidekickViewer *(*AiViewerGtkGetFunc)(void);
 typedef GtkWidget *(*ChatPanelCreateFunc)(void);
@@ -158,6 +159,35 @@ static GtkWidget *find_open_menu_with_label(const gchar *label)
 	}
 	g_list_free(toplevels);
 	return found_menu;
+}
+
+static GtkWidget *find_list_box_recursive(GtkWidget *w)
+{
+	if (!w) return NULL;
+	if (GTK_IS_LIST_BOX(w))
+	{
+		GList *children = gtk_container_get_children(GTK_CONTAINER(w));
+		if (children != NULL)
+		{
+			g_list_free(children);
+			return w;
+		}
+	}
+	if (GTK_IS_CONTAINER(w))
+	{
+		GList *children = gtk_container_get_children(GTK_CONTAINER(w));
+		for (GList *l = children; l != NULL; l = l->next)
+		{
+			GtkWidget *found = find_list_box_recursive(GTK_WIDGET(l->data));
+			if (found)
+			{
+				g_list_free(children);
+				return found;
+			}
+		}
+		g_list_free(children);
+	}
+	return NULL;
 }
 
 int main(int argc, char **argv)
@@ -951,6 +981,334 @@ int main(int argc, char **argv)
 	chat_panel_set_active_model_fn(NULL);
 	g_assert_cmpstr(chat_panel_get_active_model_fn(), ==, "gpt-4o");
 	g_print("PASS: Reverted back to default model on new chat reset\n\n");
+
+	/* -----------------------------------------------------------------
+	 * 13. Testing Input UI Refactor: Layout, Auto-Grow, Character Count, Model Button
+	 * ----------------------------------------------------------------- */
+	g_print("13. Testing Input UI refactor (N F A C M S, auto-grow & character limit)...\n");
+
+	guint *chat_input_max_lines_ptr = NULL;
+	guint *chat_input_max_chars_ptr = NULL;
+	g_module_symbol(mod, "chat_input_max_lines", (gpointer*)&chat_input_max_lines_ptr);
+	g_module_symbol(mod, "chat_input_max_chars", (gpointer*)&chat_input_max_chars_ptr);
+	g_assert_nonnull(chat_input_max_lines_ptr);
+	g_assert_nonnull(chat_input_max_chars_ptr);
+	g_assert_cmpuint(*chat_input_max_lines_ptr, ==, 10);
+	g_assert_cmpuint(*chat_input_max_chars_ptr, ==, 4000);
+
+	/* Find input UI widgets in chat_panel */
+	GtkWidget *chat_root = chat_panel_get_widget_fn();
+	g_assert_nonnull(chat_root);
+
+	GtkWidget *n_btn = find_widget_by_tooltip(chat_root, "New conversation");
+	g_assert_nonnull(n_btn);
+	GtkWidget *f_btn = find_widget_by_tooltip(chat_root, "Add file");
+	g_assert_nonnull(f_btn);
+	g_assert_false(gtk_widget_get_sensitive(f_btn));
+	GtkWidget *a_btn = find_widget_by_tooltip(chat_root, "Attachments");
+	g_assert_nonnull(a_btn);
+	g_assert_false(gtk_widget_get_sensitive(a_btn));
+	GtkWidget *s_btn = find_widget_by_tooltip(chat_root, "Send");
+	g_assert_nonnull(s_btn);
+
+	/* Check hierarchy: cmd_row contains N F A C M S */
+	GtkWidget *cmd_row_widget = gtk_widget_get_parent(n_btn);
+	g_assert_nonnull(cmd_row_widget);
+	GtkWidget *input_vbox_widget = gtk_widget_get_parent(cmd_row_widget);
+	g_assert_nonnull(input_vbox_widget);
+
+	GList *iv_children = gtk_container_get_children(GTK_CONTAINER(input_vbox_widget));
+	g_assert_cmpint(g_list_length(iv_children), ==, 2);
+	GtkWidget *scrolled_win = GTK_WIDGET(iv_children->data);
+	g_assert_true(GTK_IS_SCROLLED_WINDOW(scrolled_win));
+	GtkWidget *input_text_view = gtk_bin_get_child(GTK_BIN(scrolled_win));
+	g_assert_true(GTK_IS_TEXT_VIEW(input_text_view));
+	g_list_free(iv_children);
+
+	GList *cmd_children = gtk_container_get_children(GTK_CONTAINER(cmd_row_widget));
+	g_assert_cmpint(g_list_length(cmd_children), ==, 6);
+	GtkWidget *c_lbl = GTK_WIDGET(g_list_nth_data(cmd_children, 3));
+	g_assert_true(GTK_IS_LABEL(c_lbl));
+	GtkWidget *m_btn = GTK_WIDGET(g_list_nth_data(cmd_children, 4));
+	g_assert_true(GTK_IS_BUTTON(m_btn));
+	g_list_free(cmd_children);
+
+	/* Character count tracking and limit enforcement */
+	GtkTextBuffer *tbuf = gtk_text_view_get_buffer(GTK_TEXT_VIEW(input_text_view));
+	gtk_text_buffer_set_text(tbuf, "", -1);
+	while (gtk_events_pending()) gtk_main_iteration();
+	const gchar *count_txt = gtk_label_get_text(GTK_LABEL(c_lbl));
+	g_assert_cmpstr(count_txt, ==, "0/4000");
+
+	gtk_text_buffer_set_text(tbuf, "Hello world", -1);
+	while (gtk_events_pending()) gtk_main_iteration();
+	g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(c_lbl)), ==, "11/4000");
+
+	/* Test configurable limit: set limit to 20, insert 30 characters */
+	*chat_input_max_chars_ptr = 20;
+	gtk_text_buffer_set_text(tbuf, "", -1);
+	while (gtk_events_pending()) gtk_main_iteration();
+	g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(c_lbl)), ==, "0/20");
+
+	GtkTextIter titer;
+	gtk_text_buffer_get_end_iter(tbuf, &titer);
+	gtk_text_buffer_insert(tbuf, &titer, "12345678901234567890EXTRAEXTRA", -1);
+	while (gtk_events_pending()) gtk_main_iteration();
+	g_assert_cmpint(gtk_text_buffer_get_char_count(tbuf), ==, 20);
+	g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(c_lbl)), ==, "20/20");
+
+	/* Test no-limit mode (0) */
+	*chat_input_max_chars_ptr = 0;
+	gtk_text_buffer_set_text(tbuf, "Unlimited text", -1);
+	while (gtk_events_pending()) gtk_main_iteration();
+	g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(c_lbl)), ==, "14");
+
+	/* Restore default 4000 */
+	*chat_input_max_chars_ptr = 4000;
+
+	/* Test Auto-grow: starting height grows one-line per line up to chat_input_max_lines */
+	gtk_text_buffer_set_text(tbuf, "Line 1", -1);
+	while (gtk_events_pending()) gtk_main_iteration();
+	gint h1 = gtk_scrolled_window_get_min_content_height(GTK_SCROLLED_WINDOW(scrolled_win));
+
+	gtk_text_buffer_set_text(tbuf, "Line 1\nLine 2\nLine 3", -1);
+	while (gtk_events_pending()) gtk_main_iteration();
+	gint h3 = gtk_scrolled_window_get_min_content_height(GTK_SCROLLED_WINDOW(scrolled_win));
+	g_assert_cmpint(h3, >, h1);
+
+	/* Set 10 lines */
+	GString *lines_str = g_string_new("Line 1");
+	for (gint i = 2; i <= 10; i++)
+		g_string_append_printf(lines_str, "\nLine %d", i);
+	gtk_text_buffer_set_text(tbuf, lines_str->str, -1);
+	while (gtk_events_pending()) gtk_main_iteration();
+	gint h10 = gtk_scrolled_window_get_min_content_height(GTK_SCROLLED_WINDOW(scrolled_win));
+	g_assert_cmpint(h10, >, h3);
+
+	/* Adding beyond 10 lines (15 lines) caps at max_lines height */
+	for (gint i = 11; i <= 15; i++)
+		g_string_append_printf(lines_str, "\nLine %d", i);
+	gtk_text_buffer_set_text(tbuf, lines_str->str, -1);
+	while (gtk_events_pending()) gtk_main_iteration();
+	gint h15 = gtk_scrolled_window_get_min_content_height(GTK_SCROLLED_WINDOW(scrolled_win));
+	g_assert_cmpint(h15, ==, h10);
+	g_string_free(lines_str, TRUE);
+
+	/* Test M button tooltip and label */
+	const gchar *m_tip = gtk_widget_get_tooltip_text(m_btn);
+	g_assert_nonnull(m_tip);
+	g_assert_nonnull(strstr(m_tip, "Model:"));
+	g_assert_nonnull(strstr(m_tip, "Provider:"));
+
+	GtkWidget *m_box = gtk_bin_get_child(GTK_BIN(m_btn));
+	g_assert_nonnull(m_box);
+	GList *m_children = gtk_container_get_children(GTK_CONTAINER(m_box));
+	g_assert_cmpint(g_list_length(m_children), ==, 2);
+	GtkWidget *m_lbl = GTK_WIDGET(g_list_nth_data(m_children, 0));
+	GtkWidget *m_drop = GTK_WIDGET(g_list_nth_data(m_children, 1));
+	g_assert_true(GTK_IS_LABEL(m_lbl));
+	g_assert_nonnull(m_drop);
+	g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(m_lbl)), ==, "gpt-4o");
+	g_list_free(m_children);
+
+	/* Clear buffer */
+	gtk_text_buffer_set_text(tbuf, "", -1);
+	while (gtk_events_pending()) gtk_main_iteration();
+
+	/* -----------------------------------------------------------------
+	 * Test: Model selection dropdown only lists AI-providers that have passed 'Check'
+	 * ----------------------------------------------------------------- */
+	g_print("    Testing model selection dropdown filtering by check_passed...\n");
+	GList **provider_configs_ptr = NULL;
+	g_module_symbol(mod, "provider_configs", (gpointer*)&provider_configs_ptr);
+	g_assert_nonnull(provider_configs_ptr);
+
+	void (*reload_chat_display_fn)(void) = NULL;
+	g_module_symbol(mod, "reload_chat_display", (gpointer*)&reload_chat_display_fn);
+	g_assert_nonnull(reload_chat_display_fn);
+
+	AIProviderConfig *(*ai_provider_config_new_fn)(const gchar*, const gchar*, const gchar*, const gchar*) = NULL;
+	void (*ai_provider_config_free_fn)(AIProviderConfig*) = NULL;
+	g_module_symbol(mod, "ai_provider_config_new", (gpointer*)&ai_provider_config_new_fn);
+	g_module_symbol(mod, "ai_provider_config_free", (gpointer*)&ai_provider_config_free_fn);
+	g_assert_nonnull(ai_provider_config_new_fn);
+	g_assert_nonnull(ai_provider_config_free_fn);
+
+	GList *orig_configs = *provider_configs_ptr;
+
+	AIProviderConfig *p_ok = ai_provider_config_new_fn("ProvPassed", "OpenAI", "key1", NULL);
+	p_ok->check_passed = TRUE;
+	p_ok->models = g_list_append(NULL, g_strdup("ok-model-1"));
+	p_ok->models = g_list_append(p_ok->models, g_strdup("ok-model-2"));
+	p_ok->allowed_models = g_list_append(NULL, g_strdup("ok-model-1"));
+	p_ok->allowed_models = g_list_append(p_ok->allowed_models, g_strdup("ok-model-2"));
+
+	AIProviderConfig *p_fail = ai_provider_config_new_fn("ProvFailed", "OpenAI", "key2", NULL);
+	p_fail->check_passed = FALSE; /* Check failed! */
+	p_fail->models = g_list_append(NULL, g_strdup("fail-model-1"));
+	p_fail->models = g_list_append(p_fail->models, g_strdup("fail-model-2"));
+	p_fail->allowed_models = g_list_append(NULL, g_strdup("fail-model-1"));
+	p_fail->allowed_models = g_list_append(p_fail->allowed_models, g_strdup("fail-model-2"));
+
+	GList *test_prov_list = NULL;
+	test_prov_list = g_list_append(test_prov_list, p_ok);
+	test_prov_list = g_list_append(test_prov_list, p_fail);
+	*provider_configs_ptr = test_prov_list;
+
+	reload_chat_display_fn();
+	while (gtk_events_pending()) gtk_main_iteration();
+
+	/* p_ok has 2 models and passed check; p_fail has 2 models and failed check.
+	 * Total enabled models across passed-check providers is 2 (> 1), so dropdown is sensitive. */
+	g_assert_true(gtk_widget_get_sensitive(m_drop));
+
+	/* Click model button to open dropdown */
+	gtk_button_clicked(GTK_BUTTON(m_btn));
+	while (gtk_events_pending()) gtk_main_iteration();
+
+	GtkWidget *opened_menu = find_open_menu_with_label("ok-model-1");
+	g_assert_nonnull(opened_menu);
+
+	/* Verify p_ok models appear in menu, and p_fail models do NOT appear */
+	GList *menu_items = gtk_container_get_children(GTK_CONTAINER(opened_menu));
+	for (GList *mi = menu_items; mi != NULL; mi = mi->next)
+	{
+		if (GTK_IS_MENU_ITEM(mi->data))
+		{
+			const gchar *lbl = gtk_menu_item_get_label(GTK_MENU_ITEM(mi->data));
+			if (lbl)
+			{
+				g_assert_null(strstr(lbl, "fail-model-1"));
+				g_assert_null(strstr(lbl, "fail-model-2"));
+				g_assert_null(strstr(lbl, "ProvFailed"));
+			}
+		}
+	}
+	g_list_free(menu_items);
+	gtk_widget_destroy(opened_menu);
+	while (gtk_events_pending()) gtk_main_iteration();
+
+	/* Now simulate p_ok having only 1 model, so total enabled across passed-check providers = 1 */
+	g_free(p_ok->models->next->data);
+	p_ok->models = g_list_delete_link(p_ok->models, p_ok->models->next);
+	g_free(p_ok->allowed_models->next->data);
+	p_ok->allowed_models = g_list_delete_link(p_ok->allowed_models, p_ok->allowed_models->next);
+
+	reload_chat_display_fn();
+	while (gtk_events_pending()) gtk_main_iteration();
+
+	/* With only 1 model from the only passed-check provider, dropdown icon must be grayed out */
+	g_assert_false(gtk_widget_get_sensitive(m_drop));
+
+	/* Click should not open menu */
+	gtk_button_clicked(GTK_BUTTON(m_btn));
+	while (gtk_events_pending()) gtk_main_iteration();
+	g_assert_null(find_open_menu_with_label("ok-model-1"));
+
+	/* Restore original configs and cleanup test configs */
+	*provider_configs_ptr = orig_configs;
+	reload_chat_display_fn();
+	while (gtk_events_pending()) gtk_main_iteration();
+
+	g_list_free(test_prov_list);
+	ai_provider_config_free_fn(p_ok);
+	ai_provider_config_free_fn(p_fail);
+	g_print("    PASS: Model selection dropdown only lists AI-providers that have passed 'Check'\n");
+
+	/* Test response message role display titles: Role 4 ('Error') and Role 3 ('System') */
+	g_print("12. Testing response message role display names (Error for 4, System for 3)...\n");
+	gint64 (*db_message_add_response_fn)(gint64, gint64, gint, const gchar*, gint, gint, gint64, gint64) = NULL;
+	g_assert(g_module_symbol(mod, "db_message_add_response", (gpointer*)&db_message_add_response_fn));
+
+	gint64 test_conv_id = db_conv_create_fn("Role Display Test");
+	g_assert_cmpint(test_conv_id, >, 0);
+
+	gint64 u1 = db_msg_add_user_request_fn(test_conv_id, "User query 1", 0, 0);
+	gint64 u2 = db_msg_add_user_request_fn(test_conv_id, "User query 2", 0, 0);
+	gint64 u3 = db_msg_add_user_request_fn(test_conv_id, "User query 3", 0, 0);
+	g_assert_cmpint(u1, >, 0);
+	g_assert_cmpint(u2, >, 0);
+	g_assert_cmpint(u3, >, 0);
+
+	gint test_model_id = db_get_model_id_fn("ok-model-1", "ProvPassed");
+	if (test_model_id <= 0)
+		test_model_id = 1;
+
+	/* Create response messages: AI (role 2), Error (role 4), System (role 3) with test_model_id set */
+	gint64 r_ai = db_message_add_response_fn(u1, test_conv_id, 2, "AI response text", test_model_id, 4, 1000, 2000);
+	gint64 r_err = db_message_add_response_fn(u2, test_conv_id, 4, "Error response text", test_model_id, 4, 1000, 2000);
+	gint64 r_sys = db_message_add_response_fn(u3, test_conv_id, 3, "System response text", test_model_id, 4, 1000, 2000);
+
+	gchar id_ai[32], id_err[32], id_sys[32];
+	g_snprintf(id_ai, sizeof(id_ai), "msg_%" G_GINT64_FORMAT, r_ai);
+	g_snprintf(id_err, sizeof(id_err), "msg_%" G_GINT64_FORMAT, r_err);
+	g_snprintf(id_sys, sizeof(id_sys), "msg_%" G_GINT64_FORMAT, r_sys);
+
+	AiSidekickViewer *v_inst = viewer_gtk_get_fn();
+	g_assert_nonnull(v_inst);
+
+	v_inst->append_ai_placeholder(id_ai, "12:00:01pm", NULL);
+	v_inst->finalize_ai_message(id_ai, "AI response text", FALSE);
+
+	v_inst->append_ai_placeholder(id_err, "12:00:02pm", NULL);
+	v_inst->finalize_ai_message(id_err, "Error response text", FALSE);
+
+	v_inst->append_ai_placeholder(id_sys, "12:00:03pm", NULL);
+	v_inst->finalize_ai_message(id_sys, "System response text", FALSE);
+
+	GtkWidget *chat_w = chat_panel_get_widget_fn();
+	GtkWidget *lbox = find_list_box_recursive(chat_w);
+	g_assert_nonnull(lbox);
+
+	GList *lbox_rows = gtk_container_get_children(GTK_CONTAINER(lbox));
+	GtkWidget *row_ai = NULL;
+	GtkWidget *row_err = NULL;
+	GtkWidget *row_sys = NULL;
+
+	for (GList *iter = lbox_rows; iter != NULL; iter = iter->next)
+	{
+		GtkWidget *row = GTK_WIDGET(iter->data);
+		GtkWidget *clbl = (GtkWidget *)g_object_get_data(G_OBJECT(row), "collapsed-label");
+		if (clbl && GTK_IS_LABEL(clbl))
+		{
+			const gchar *txt = gtk_label_get_text(GTK_LABEL(clbl));
+			if (g_strcmp0(txt, "AI response text") == 0)
+				row_ai = row;
+			else if (g_strcmp0(txt, "Error response text") == 0)
+				row_err = row;
+			else if (g_strcmp0(txt, "System response text") == 0)
+				row_sys = row;
+		}
+	}
+
+	g_assert_nonnull(row_ai);
+	g_assert_nonnull(row_err);
+	g_assert_nonnull(row_sys);
+
+	GtkWidget *lbl_ai = (GtkWidget *)g_object_get_data(G_OBJECT(row_ai), "role-label");
+	GtkWidget *lbl_err = (GtkWidget *)g_object_get_data(G_OBJECT(row_err), "role-label");
+	GtkWidget *lbl_sys = (GtkWidget *)g_object_get_data(G_OBJECT(row_sys), "role-label");
+
+	g_assert_nonnull(lbl_ai);
+	g_assert_nonnull(lbl_err);
+	g_assert_nonnull(lbl_sys);
+
+	/* AI response shows model display name (not Error or System) */
+	const gchar *ai_name = gtk_label_get_text(GTK_LABEL(lbl_ai));
+	g_assert_nonnull(ai_name);
+	g_assert_cmpstr(ai_name, !=, "Error");
+	g_assert_cmpstr(ai_name, !=, "System");
+
+	/* Role 4 must display 'Error' despite having model_id */
+	g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(lbl_err)), ==, "Error");
+
+	/* Role 3 must display 'System' despite having model_id */
+	g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(lbl_sys)), ==, "System");
+
+	g_list_free(lbox_rows);
+	g_print("    PASS: Role 4 displays 'Error' and Role 3 displays 'System'\n");
+
+	g_print("   PASS: Input UI refactor, character counter, auto-grow & model button verified\n\n");
 
 	chat_panel_cleanup_fn();
 	db_cleanup_fn();

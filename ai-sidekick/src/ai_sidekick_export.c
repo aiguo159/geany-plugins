@@ -641,12 +641,12 @@ gchar *ai_sidekick_render_html_conversation(GList *messages, const gchar *title)
 			model_name = db_get_model_display_name(msg->ai_model_id);
 			role_title = (model_name && *model_name) ? model_name : "AI Assistant";
 		}
-		else if (msg->role == AI_ROLE_ERROR)
+		else if (msg->role == AI_ROLE_ERROR || msg->role == 4)
 		{
 			role_attr = "error";
 			role_title = "Error";
 		}
-		else if (msg->role == AI_ROLE_SYSTEM)
+		else if (msg->role == AI_ROLE_TOOL || msg->role == 3 || msg->role == AI_ROLE_SYSTEM)
 		{
 			role_attr = "system";
 			role_title = "System";
@@ -793,9 +793,18 @@ gchar *ai_sidekick_render_markdown_conversation(GList *messages, const gchar *ti
 			g_string_append(md, m->content);
 			g_string_append(md, "\n\n");
 		}
-		else if (m->role == AI_ROLE_ERROR)
+		else if (m->role == AI_ROLE_ERROR || m->role == 4)
 		{
-			g_string_append_printf(md, "## System / Error%s%s%s\n\n",
+			g_string_append_printf(md, "## Error%s%s%s\n\n",
+			                       (ts && *ts) ? " (" : "",
+			                       (ts && *ts) ? ts : "",
+			                       (ts && *ts) ? ")" : "");
+			g_string_append(md, m->content);
+			g_string_append(md, "\n\n");
+		}
+		else if (m->role == AI_ROLE_TOOL || m->role == 3 || m->role == AI_ROLE_SYSTEM)
+		{
+			g_string_append_printf(md, "## System%s%s%s\n\n",
 			                       (ts && *ts) ? " (" : "",
 			                       (ts && *ts) ? ts : "",
 			                       (ts && *ts) ? ")" : "");

@@ -207,13 +207,13 @@ gint ai_role_from_string(const gchar *role_str)
 {
 	if (!role_str)
 		return AI_ROLE_USER;
-	if (g_strcmp0(role_str, "system") == 0)
+	if (g_ascii_strcasecmp(role_str, "system") == 0)
 		return AI_ROLE_SYSTEM;
-	if (g_strcmp0(role_str, "assistant") == 0 || g_strcmp0(role_str, "ai") == 0)
+	if (g_ascii_strcasecmp(role_str, "assistant") == 0 || g_ascii_strcasecmp(role_str, "ai") == 0)
 		return AI_ROLE_ASSISTANT;
-	if (g_strcmp0(role_str, "tool") == 0)
+	if (g_ascii_strcasecmp(role_str, "tool") == 0)
 		return AI_ROLE_TOOL;
-	if (g_strcmp0(role_str, "error") == 0)
+	if (g_ascii_strcasecmp(role_str, "error") == 0)
 		return AI_ROLE_ERROR;
 	return AI_ROLE_USER;
 }
@@ -272,7 +272,7 @@ gchar *ai_sidekick_format_message_timestamp(gint role, gint64 first_ts, gint64 s
 	g_free(time_str);
 
 	/* AI response duration suffix: '+15s', '+3m10s', '+1h2m3s' */
-	if (role == AI_ROLE_ASSISTANT || role == AI_ROLE_ERROR)
+	if (role == AI_ROLE_ASSISTANT || role == AI_ROLE_ERROR || role == AI_ROLE_TOOL || role == 3 || role == 4)
 	{
 		if (second_ts > 0 && second_ts > first_ts)
 		{

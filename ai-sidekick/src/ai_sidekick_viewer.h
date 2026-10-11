@@ -47,6 +47,7 @@ struct _AiSidekickViewer {
 	void (*update_ai_stream)(const gchar *id_str, const gchar *chunk_text, const gchar *full_accumulated_text);
 	void (*finalize_ai_message)(const gchar *id_str, const gchar *final_text, gboolean was_aborted);
 	void (*update_message_timestamp)(const gchar *id_str, const gchar *timestamp);
+	void (*update_message_sender_name)(const gchar *id_str, const gchar *sender_name);
 	void (*remove_queued_message)(const gchar *id_str);
 
 	/* Theme and layout */

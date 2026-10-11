@@ -40,6 +40,8 @@ gchar *message_font = NULL;
 gchar *thought_font = NULL;
 gchar *math_font = NULL;
 gint model_dropdown_max_items = 25;
+guint chat_input_max_lines = 10;
+guint chat_input_max_chars = 4000;
 gint history_pin_mode = 0;       /* 0 = Modal, 1 = Side-by-Side, 2 = Top-Bottom, 3 = Float, 4 = Detached */
 gboolean history_is_open = FALSE;
 gint history_side_width = 280;
@@ -1499,6 +1501,8 @@ void save_config(void)
 	}
 
 	g_key_file_set_integer(config, "general", "model_dropdown_max_items", model_dropdown_max_items);
+	g_key_file_set_integer(config, "general", "chat_input_max_lines", chat_input_max_lines);
+	g_key_file_set_integer(config, "general", "chat_input_max_chars", chat_input_max_chars);
 	g_key_file_set_integer(config, "general", "socket_timeout", socket_timeout);
 	g_key_file_set_integer(config, "general", "max_response_kb", max_response_kb);
 	g_key_file_set_integer(config, "general", "max_tokens", max_tokens);
@@ -1639,6 +1643,32 @@ void init_configuration(void)
 	}
 	if (model_dropdown_max_items < 8)
 		model_dropdown_max_items = 8;
+
+	chat_input_max_lines = g_key_file_get_integer(config, "general", "chat_input_max_lines", &error);
+	if (error) {
+		g_error_free(error);
+		error = NULL;
+		chat_input_max_lines = g_key_file_get_integer(config, "general", "input_max_lines", &error);
+		if (error) {
+			chat_input_max_lines = 10;
+			g_error_free(error);
+			error = NULL;
+		}
+	}
+	if (chat_input_max_lines < 1)
+		chat_input_max_lines = 10;
+
+	chat_input_max_chars = g_key_file_get_integer(config, "general", "chat_input_max_chars", &error);
+	if (error) {
+		g_error_free(error);
+		error = NULL;
+		chat_input_max_chars = g_key_file_get_integer(config, "general", "input_max_chars", &error);
+		if (error) {
+			chat_input_max_chars = 4000;
+			g_error_free(error);
+			error = NULL;
+		}
+	}
 
 	g_free(message_font);
 	message_font = g_key_file_get_string(config, "fonts", "message_font", NULL);

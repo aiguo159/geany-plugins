@@ -44,6 +44,8 @@ extern gchar *message_font;
 extern gchar *thought_font;
 extern gchar *math_font;
 extern gint model_dropdown_max_items;
+extern guint chat_input_max_lines;  /* default 10 (un-exposed in UI) */
+extern guint chat_input_max_chars;  /* default 4000, 0 = no limit (un-exposed in UI) */
 
 /* History panel configuration */
 extern gint history_pin_mode;       /* 0 = Modal, 1 = Side-by-Side, 2 = Top-Bottom, 3 = Float, 4 = Detached */

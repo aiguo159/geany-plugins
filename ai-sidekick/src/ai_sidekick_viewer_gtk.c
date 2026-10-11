@@ -1185,7 +1185,19 @@ static gchar *ai_sidekick_resolve_message_sender_name(const gchar *id_str)
 			AIMessageInfo *info = db_message_get(msg_id);
 			if (info)
 			{
-				gchar *name = db_get_model_display_name(info->ai_model_id);
+				gchar *name = NULL;
+				if (info->role == AI_ROLE_ERROR || info->role == 4)
+				{
+					name = g_strdup("Error");
+				}
+				else if (info->role == AI_ROLE_TOOL || info->role == 3 || info->role == AI_ROLE_SYSTEM)
+				{
+					name = g_strdup("System");
+				}
+				else
+				{
+					name = db_get_model_display_name(info->ai_model_id);
+				}
 				db_free_message_info(info);
 				if (name && *name)
 					return name;
@@ -1215,9 +1227,37 @@ static void viewer_gtk_append_ai_placeholder(const gchar *id_str, const gchar *t
 	gtk_widget_set_margin_bottom(vbox, 8);
 	gtk_container_add(GTK_CONTAINER(row), vbox);
 
-	/* Determine display name for AI provider & model combo */
+	/* Determine display name for message sender / role */
 	const gchar *display_name = sender_name;
 	gchar *resolved_name = NULL;
+	if (id_str && g_str_has_prefix(id_str, "msg_"))
+	{
+		gint64 msg_id = g_ascii_strtoll(id_str + 4, NULL, 10);
+		if (msg_id > 0)
+		{
+			AIMessageInfo *info = db_message_get(msg_id);
+			if (info)
+			{
+				if (info->role == AI_ROLE_ERROR || info->role == 4)
+				{
+					display_name = "Error";
+				}
+				else if (info->role == AI_ROLE_TOOL || info->role == 3 || info->role == AI_ROLE_SYSTEM)
+				{
+					display_name = "System";
+				}
+				else if (!display_name || !*display_name)
+				{
+					resolved_name = db_get_model_display_name(info->ai_model_id);
+					if (resolved_name && *resolved_name)
+						display_name = resolved_name;
+					else
+						display_name = "AI Assistant";
+				}
+				db_free_message_info(info);
+			}
+		}
+	}
 	if (!display_name || !*display_name)
 	{
 		resolved_name = ai_sidekick_resolve_message_sender_name(id_str);
@@ -1230,13 +1270,20 @@ static void viewer_gtk_append_ai_placeholder(const gchar *id_str, const gchar *t
 	/* Header bar */
 	GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
 	GtkWidget *role_label = gtk_label_new(NULL);
+	const gchar *color = "#a6e3a1";
+	if (g_strcmp0(display_name, "Error") == 0)
+		color = "#f38ba8";
+	else if (g_strcmp0(display_name, "System") == 0)
+		color = "#fab387";
+
 	gchar *escaped = g_markup_escape_text(display_name, -1);
-	gchar *role_markup = g_strdup_printf("<span weight=\"bold\" color=\"#a6e3a1\">%s</span>", escaped);
+	gchar *role_markup = g_strdup_printf("<span weight=\"bold\" color=\"%s\">%s</span>", color, escaped);
 	gtk_label_set_markup(GTK_LABEL(role_label), role_markup);
 	g_free(role_markup);
 	g_free(escaped);
 	g_free(resolved_name);
 	gtk_box_pack_start(GTK_BOX(header), role_label, FALSE, FALSE, 0);
+	g_object_set_data(G_OBJECT(row), "role-label", role_label);
 
 	GtkWidget *ts_lbl = gtk_label_new(NULL);
 	if (timestamp && *timestamp)
@@ -1508,6 +1555,37 @@ static void viewer_gtk_update_message_timestamp(const gchar *id_str, const gchar
 	}
 }
 
+static void viewer_gtk_update_message_sender_name(const gchar *id_str, const gchar *sender_name)
+{
+	if (!id_str || !sender_name)
+		return;
+
+	GtkWidget *row = NULL;
+	if (message_rows)
+		row = (GtkWidget *)g_hash_table_lookup(message_rows, id_str);
+	if (!row && active_ai_row)
+		row = active_ai_row;
+
+	if (!row)
+		return;
+
+	GtkWidget *role_label = (GtkWidget *)g_object_get_data(G_OBJECT(row), "role-label");
+	if (role_label && GTK_IS_LABEL(role_label))
+	{
+		const gchar *color = "#a6e3a1";
+		if (g_strcmp0(sender_name, "Error") == 0)
+			color = "#f38ba8";
+		else if (g_strcmp0(sender_name, "System") == 0)
+			color = "#fab387";
+
+		gchar *escaped = g_markup_escape_text(sender_name, -1);
+		gchar *markup = g_strdup_printf("<span weight=\"bold\" color=\"%s\">%s</span>", color, escaped);
+		gtk_label_set_markup(GTK_LABEL(role_label), markup);
+		g_free(markup);
+		g_free(escaped);
+	}
+}
+
 static void viewer_gtk_remove_queued_message(const gchar *id_str)
 {
 	if (!id_str || !message_rows || !gtk_list_box)
@@ -1744,6 +1822,7 @@ static AiSidekickViewer gtk_viewer_instance = {
 	.update_ai_stream = viewer_gtk_update_ai_stream,
 	.finalize_ai_message = viewer_gtk_finalize_ai_message,
 	.update_message_timestamp = viewer_gtk_update_message_timestamp,
+	.update_message_sender_name = viewer_gtk_update_message_sender_name,
 	.remove_queued_message = viewer_gtk_remove_queued_message,
 	.apply_theme = viewer_gtk_apply_theme,
 	.set_hide_thoughts = viewer_gtk_set_hide_thoughts,

@@ -49,6 +49,10 @@ static AiSidekickViewer *current_viewer = NULL;
 
 static gchar *chat_active_model = NULL;
 static GtkWidget *chat_model_button = NULL;
+static GtkWidget *chat_model_label = NULL;
+static GtkWidget *chat_model_dropdown_icon = NULL;
+static GtkWidget *chat_char_count_label = NULL;
+static gboolean insert_text_in_progress = FALSE;
 static gchar *active_req_model = NULL;
 static gint active_req_model_id = 0;
 
@@ -90,7 +94,9 @@ static void dispatch_ai_request(guint64 req_id, gint64 conv_id, gint64 db_msg_id
                                 const gchar *message, const gchar *timestamp,
                                 const gchar *model_to_use, gint model_id);
 static void chat_panel_load_active_conversation(void);
-static void update_chat_model_button_tooltip(void);
+static void update_chat_model_button(void);
+static void update_chat_input_height(GtkTextBuffer *buffer, gpointer user_data);
+static void update_chat_input_char_count(GtkTextBuffer *buffer);
 static void on_chat_model_button_clicked(GtkButton *btn, gpointer user_data);
 
 GtkWidget *chat_panel_get_widget(void)
@@ -119,7 +125,67 @@ const gchar *chat_panel_get_active_model(void)
 	return (chat_active_model && *chat_active_model) ? chat_active_model : selected_model;
 }
 
-static void update_chat_model_button_tooltip(void)
+static GList *chat_get_available_models(AIProviderConfig *prov, gboolean *out_needs_free)
+{
+	*out_needs_free = FALSE;
+	if (prov)
+	{
+		if (prov->allowed_models)
+			return prov->allowed_models;
+		if (prov->models)
+			return prov->models;
+		*out_needs_free = TRUE;
+		return ai_provider_get_default_models(prov->type);
+	}
+	*out_needs_free = TRUE;
+	return ai_provider_get_default_models(NULL);
+}
+
+static gint chat_count_enabled_models_across_providers(gint *out_active_providers)
+{
+	gint total = 0;
+	gint prov_count = 0;
+
+	if (provider_configs)
+	{
+		for (GList *lp = provider_configs; lp != NULL; lp = lp->next)
+		{
+			AIProviderConfig *p = (AIProviderConfig *)lp->data;
+			if (!p || !p->check_passed)
+				continue;
+			gboolean needs_free = FALSE;
+			GList *models = chat_get_available_models(p, &needs_free);
+			gint cnt = g_list_length(models);
+			if (needs_free)
+				g_list_free_full(models, g_free);
+			if (cnt > 0)
+			{
+				prov_count++;
+				total += cnt;
+			}
+		}
+	}
+	else
+	{
+		AIProviderConfig *p = ai_provider_find_by_name(ai_provider);
+		if (p && p->check_passed)
+		{
+			gboolean needs_free = FALSE;
+			GList *models = chat_get_available_models(p, &needs_free);
+			total = g_list_length(models);
+			if (needs_free)
+				g_list_free_full(models, g_free);
+			if (total > 0)
+				prov_count = 1;
+		}
+	}
+
+	if (out_active_providers)
+		*out_active_providers = prov_count;
+	return total;
+}
+
+static void update_chat_model_button(void)
 {
 	if (!chat_model_button)
 		return;
@@ -133,22 +199,46 @@ static void update_chat_model_button_tooltip(void)
 			cur_model = prov->selected_model;
 	}
 
+	gchar *combo = (ai_provider && cur_model && *cur_model) ?
+	               ai_sidekick_get_model_combo_name(ai_provider, cur_model) : NULL;
+
+	const gchar *display_name = NULL;
+	if (combo && *combo)
+		display_name = combo;
+	else if (cur_model && *cur_model)
+		display_name = cur_model;
+	else
+		display_name = _("No model");
+
+	if (chat_model_label)
+		gtk_label_set_text(GTK_LABEL(chat_model_label), display_name);
+
+	/* Tooltip */
+	gchar *tip = NULL;
 	if (cur_model && *cur_model)
 	{
-		gchar *combo = ai_sidekick_get_model_combo_name(ai_provider, cur_model);
-		gchar *tip = NULL;
 		if (combo && *combo)
-			tip = g_strdup_printf(_("Model: %s (%s)\nClick to switch model for this chat"), combo, cur_model);
+			tip = g_strdup_printf(_("Model: %s (%s)\nProvider: %s\nClick to switch AI provider/model"),
+			                      combo, cur_model, ai_provider ? ai_provider : "");
 		else
-			tip = g_strdup_printf(_("Model: %s\nClick to switch model for this chat"), cur_model);
-		gtk_widget_set_tooltip_text(chat_model_button, tip);
-		g_free(combo);
-		g_free(tip);
+			tip = g_strdup_printf(_("Model: %s\nProvider: %s\nClick to switch AI provider/model"),
+			                      cur_model, ai_provider ? ai_provider : "");
 	}
 	else
 	{
-		gtk_widget_set_tooltip_text(chat_model_button, _("Click to select model for this chat"));
+		tip = g_strdup(_("Click to select AI provider/model"));
 	}
+	gtk_widget_set_tooltip_text(chat_model_button, tip);
+	g_free(tip);
+	g_free(combo);
+
+	/* Gray out the drop-down icon if there is only one AI provider with one model enabled */
+	gint active_provs = 0;
+	gint total_enabled = chat_count_enabled_models_across_providers(&active_provs);
+	gboolean can_switch = (total_enabled > 1);
+
+	if (chat_model_dropdown_icon)
+		gtk_widget_set_sensitive(chat_model_dropdown_icon, can_switch);
 }
 
 void chat_panel_set_active_model(const gchar *model_name)
@@ -158,12 +248,18 @@ void chat_panel_set_active_model(const gchar *model_name)
 	const gchar *cur_model = (chat_active_model && *chat_active_model) ? chat_active_model : selected_model;
 	if (ai_provider && *ai_provider && cur_model && *cur_model)
 		active_model_id = db_get_or_create_model_id(ai_provider, cur_model);
-	update_chat_model_button_tooltip();
+	update_chat_model_button();
 }
 
 void reload_chat_display(void)
 {
-	update_chat_model_button_tooltip();
+	update_chat_model_button();
+	if (chat_input_textview && chat_char_count_label)
+	{
+		GtkTextBuffer *buf = gtk_text_view_get_buffer(GTK_TEXT_VIEW(chat_input_textview));
+		update_chat_input_char_count(buf);
+		update_chat_input_height(buf, NULL);
+	}
 	if (current_viewer && current_viewer->apply_theme)
 	{
 		current_viewer->apply_theme(css_theme);
@@ -500,6 +596,8 @@ static void on_chat_stream_chunk(const gchar *chunk, gboolean is_done, gboolean 
 			const gchar *err_msg = chunk ? chunk : "An error occurred while generating response.";
 			if (active_req_conv_id == active_conversation_id)
 			{
+				if (current_viewer && current_viewer->update_message_sender_name)
+					current_viewer->update_message_sender_name(ai_id, "Error");
 				if (current_viewer && current_viewer->finalize_ai_message)
 					current_viewer->finalize_ai_message(ai_id, err_msg, FALSE);
 				gchar *formatted_ts = ai_sidekick_format_message_timestamp(AI_ROLE_ERROR, active_first_token_ts, now_ms);
@@ -710,6 +808,17 @@ void chat_panel_append_message(const gchar *text, const gchar *tag_name)
 				current_viewer->finalize_ai_message(id_str, text, FALSE);
 		}
 	}
+	else if (g_strcmp0(tag_name, "system-message") == 0 || g_strcmp0(tag_name, "tool-message") == 0)
+	{
+		db_message_add(active_session_id, (g_strcmp0(tag_name, "tool-message") == 0) ? "tool" : "system", text, cur_model_id);
+		if (current_viewer)
+		{
+			if (current_viewer->append_ai_placeholder)
+				current_viewer->append_ai_placeholder(id_str, timestamp, "System");
+			if (current_viewer->finalize_ai_message)
+				current_viewer->finalize_ai_message(id_str, text, FALSE);
+		}
+	}
 	else
 	{
 		db_message_add(active_session_id, "user", text, cur_model_id);
@@ -724,25 +833,173 @@ void chat_panel_append_message(const gchar *text, const gchar *tag_name)
 /* Input Field Handlers & Panel Layout                                        */
 /* -------------------------------------------------------------------------- */
 
+static gint get_input_line_height(void)
+{
+	if (!chat_input_textview)
+		return 18;
+
+	PangoContext *context = gtk_widget_get_pango_context(chat_input_textview);
+	GtkStyleContext *style = gtk_widget_get_style_context(chat_input_textview);
+	PangoFontDescription *font_desc = NULL;
+	gtk_style_context_get(style, gtk_widget_get_state_flags(chat_input_textview),
+	                      GTK_STYLE_PROPERTY_FONT, &font_desc, NULL);
+	PangoFontMetrics *metrics = font_desc ? pango_context_get_metrics(context, font_desc, pango_context_get_language(context)) : NULL;
+	gint line_h = 18;
+	if (metrics)
+	{
+		gint ascent = pango_font_metrics_get_ascent(metrics);
+		gint descent = pango_font_metrics_get_descent(metrics);
+		line_h = PANGO_PIXELS(ascent + descent);
+		pango_font_metrics_unref(metrics);
+	}
+	if (font_desc)
+		pango_font_description_free(font_desc);
+
+	if (gtk_widget_get_realized(chat_input_textview))
+	{
+		GtkTextBuffer *buf = gtk_text_view_get_buffer(GTK_TEXT_VIEW(chat_input_textview));
+		GtkTextIter start;
+		gtk_text_buffer_get_start_iter(buf, &start);
+		gint y = 0, h = 0;
+		gtk_text_view_get_line_yrange(GTK_TEXT_VIEW(chat_input_textview), &start, &y, &h);
+		if (h > line_h)
+			line_h = h;
+	}
+
+	if (line_h < 12)
+		line_h = 18;
+	return line_h;
+}
+
 static void update_chat_input_height(GtkTextBuffer *buffer, gpointer user_data)
 {
 	(void)user_data;
 	if (!chat_input_textview || !chat_input_scroll)
 		return;
 
+	gint line_h = get_input_line_height();
+
 	GtkTextIter end_iter;
 	gtk_text_buffer_get_end_iter(buffer, &end_iter);
 
-	gint y = 0, height = 0;
-	gtk_text_view_get_line_yrange(GTK_TEXT_VIEW(chat_input_textview), &end_iter, &y, &height);
+	gint y = 0, h = 0;
+	gtk_text_view_get_line_yrange(GTK_TEXT_VIEW(chat_input_textview), &end_iter, &y, &h);
 
-	gint total_h = y + height + 14;
-	if (total_h < 36)
-		total_h = 36;
-	if (total_h > 120)
-		total_h = 120;
+	gint display_lines = 1;
+	if (line_h > 0 && (y + h) > 0)
+	{
+		display_lines = (y + h + (line_h / 2)) / line_h;
+	}
+	gint buf_lines = gtk_text_buffer_get_line_count(buffer);
+	if (buf_lines > display_lines)
+		display_lines = buf_lines;
+	if (display_lines < 1)
+		display_lines = 1;
 
-	gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(chat_input_scroll), total_h);
+	guint max_lines = (chat_input_max_lines > 0) ? chat_input_max_lines : 10;
+	gint lines_to_show = MIN(display_lines, (gint)max_lines);
+
+	/* Starts at 1.5 line height, grows one-line per line: margins = 12px */
+	gint margins = 12;
+	gint target_h = (gint)((1.5 + (lines_to_show - 1)) * line_h) + margins;
+
+	gint current_h = gtk_scrolled_window_get_min_content_height(GTK_SCROLLED_WINDOW(chat_input_scroll));
+	if (current_h != target_h)
+	{
+		gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(chat_input_scroll), target_h);
+	}
+}
+
+static void update_chat_input_char_count(GtkTextBuffer *buffer)
+{
+	if (!chat_char_count_label)
+		return;
+
+	gint char_count = gtk_text_buffer_get_char_count(buffer);
+	gchar *text = NULL;
+	if (chat_input_max_chars > 0)
+		text = g_strdup_printf("%d/%u", char_count, chat_input_max_chars);
+	else
+		text = g_strdup_printf("%d", char_count);
+
+	gtk_label_set_text(GTK_LABEL(chat_char_count_label), text);
+	g_free(text);
+
+	if (chat_input_max_chars > 0)
+	{
+		gchar *tip = g_strdup_printf(_("Character count: %d / %u"), char_count, chat_input_max_chars);
+		gtk_widget_set_tooltip_text(chat_char_count_label, tip);
+		g_free(tip);
+	}
+	else
+	{
+		gchar *tip = g_strdup_printf(_("Character count: %d (no limit)"), char_count);
+		gtk_widget_set_tooltip_text(chat_char_count_label, tip);
+		g_free(tip);
+	}
+}
+
+static void on_chat_input_buffer_changed(GtkTextBuffer *buffer, gpointer user_data)
+{
+	(void)user_data;
+	update_chat_input_height(buffer, NULL);
+	update_chat_input_char_count(buffer);
+}
+
+static void on_chat_input_insert_text(GtkTextBuffer *buffer, GtkTextIter *location,
+                                      gchar *text, gint len, gpointer user_data)
+{
+	(void)user_data;
+	if (insert_text_in_progress || chat_input_max_chars == 0)
+		return;
+
+	gint current_chars = gtk_text_buffer_get_char_count(buffer);
+	gint new_chars = (len >= 0) ? g_utf8_strlen(text, len) : g_utf8_strlen(text, -1);
+
+	if (current_chars + new_chars > (gint)chat_input_max_chars)
+	{
+		gint allowed_chars = (gint)chat_input_max_chars - current_chars;
+		g_signal_stop_emission_by_name(buffer, "insert-text");
+
+		if (allowed_chars > 0)
+		{
+			const gchar *end = g_utf8_offset_to_pointer(text, allowed_chars);
+			gint allowed_bytes = end - text;
+
+			insert_text_in_progress = TRUE;
+			gtk_text_buffer_insert(buffer, location, text, allowed_bytes);
+			insert_text_in_progress = FALSE;
+		}
+	}
+}
+
+static void on_chat_input_size_allocate(GtkWidget *widget, GdkRectangle *allocation, gpointer user_data)
+{
+	(void)allocation;
+	(void)user_data;
+	if (GTK_IS_TEXT_VIEW(widget))
+	{
+		GtkTextBuffer *buf = gtk_text_view_get_buffer(GTK_TEXT_VIEW(widget));
+		update_chat_input_height(buf, NULL);
+	}
+}
+
+static GtkWidget *create_icon_button(const gchar *icon_name, const gchar *fallback_text, const gchar *tooltip)
+{
+	GtkWidget *btn = gtk_button_new();
+	GtkIconTheme *icon_theme = gtk_icon_theme_get_default();
+	if (icon_theme && gtk_icon_theme_has_icon(icon_theme, icon_name))
+	{
+		GtkWidget *icon = gtk_image_new_from_icon_name(icon_name, GTK_ICON_SIZE_BUTTON);
+		gtk_button_set_image(GTK_BUTTON(btn), icon);
+	}
+	else
+	{
+		gtk_button_set_label(GTK_BUTTON(btn), fallback_text);
+	}
+	if (tooltip && *tooltip)
+		gtk_widget_set_tooltip_text(btn, tooltip);
+	return btn;
 }
 
 static gboolean on_chat_input_key_press(GtkWidget *widget, GdkEventKey *event, gpointer user_data)
@@ -790,6 +1047,7 @@ static void on_send_button_clicked(GtkButton *button, gpointer user_data)
 	{
 		gtk_text_buffer_set_text(buffer, "", 0);
 		update_chat_input_height(buffer, NULL);
+		update_chat_input_char_count(buffer);
 		chat_panel_send_message(message);
 	}
 	g_free(message);
@@ -839,10 +1097,17 @@ static void chat_panel_load_active_conversation(void)
 			if (current_viewer->finalize_ai_message)
 				current_viewer->finalize_ai_message(id_str, msg->content ? msg->content : "", aborted);
 		}
-		else if (msg->role == AI_ROLE_ERROR)
+		else if (msg->role == AI_ROLE_ERROR || msg->role == 4)
 		{
 			if (current_viewer->append_ai_placeholder)
 				current_viewer->append_ai_placeholder(id_str, ts_str, "Error");
+			if (current_viewer->finalize_ai_message)
+				current_viewer->finalize_ai_message(id_str, msg->content ? msg->content : "", FALSE);
+		}
+		else if (msg->role == AI_ROLE_TOOL || msg->role == 3 || msg->role == AI_ROLE_SYSTEM)
+		{
+			if (current_viewer->append_ai_placeholder)
+				current_viewer->append_ai_placeholder(id_str, ts_str, "System");
 			if (current_viewer->finalize_ai_message)
 				current_viewer->finalize_ai_message(id_str, msg->content ? msg->content : "", FALSE);
 		}
@@ -1789,20 +2054,20 @@ void chat_panel_set_history_pin_mode(gint mode)
 		chat_panel_apply_pin_mode((AIHistoryPinMode)mode);
 }
 
-static GList *chat_get_available_models(AIProviderConfig *prov, gboolean *out_needs_free)
+typedef struct {
+	gchar *provider_name;
+	gchar *model_name;
+} ChatModelSelectData;
+
+static void chat_model_select_data_free(gpointer user_data)
 {
-	*out_needs_free = FALSE;
-	if (prov)
+	ChatModelSelectData *d = (ChatModelSelectData *)user_data;
+	if (d)
 	{
-		if (prov->allowed_models)
-			return prov->allowed_models;
-		if (prov->models)
-			return prov->models;
-		*out_needs_free = TRUE;
-		return ai_provider_get_default_models(prov->type);
+		g_free(d->provider_name);
+		g_free(d->model_name);
+		g_free(d);
 	}
-	*out_needs_free = TRUE;
-	return ai_provider_get_default_models(NULL);
 }
 
 static void on_chat_model_selected(GtkMenuItem *item, gpointer user_data)
@@ -1810,43 +2075,101 @@ static void on_chat_model_selected(GtkMenuItem *item, gpointer user_data)
 	if (!gtk_check_menu_item_get_active(GTK_CHECK_MENU_ITEM(item)))
 		return;
 
-	const gchar *model_name = (const gchar *)user_data;
-	chat_panel_set_active_model(model_name);
+	ChatModelSelectData *data = (ChatModelSelectData *)user_data;
+	if (!data)
+		return;
+
+	if (data->provider_name && *data->provider_name &&
+	    g_strcmp0(data->provider_name, ai_provider) != 0)
+	{
+		AIProviderConfig *p = ai_provider_find_by_name(data->provider_name);
+		if (p)
+		{
+			g_free(ai_provider);
+			ai_provider = g_strdup(p->name);
+			g_free(api_key);
+			api_key = g_strdup(p->api_key ? p->api_key : "");
+			g_free(openai_compatible_host);
+			openai_compatible_host = g_strdup(p->host ? p->host : "");
+		}
+	}
+
+	chat_panel_set_active_model(data->model_name);
 }
 
 static void on_chat_model_button_clicked(GtkButton *btn, gpointer user_data)
 {
 	(void)user_data;
-	AIProviderConfig *prov = ai_provider_find_by_name(ai_provider);
 
-	gboolean needs_free = FALSE;
-	GList *models = chat_get_available_models(prov, &needs_free);
+	gint active_provs = 0;
+	gint total_enabled = chat_count_enabled_models_across_providers(&active_provs);
+	if (total_enabled <= 1)
+		return;
 
 	GtkWidget *menu = gtk_menu_new();
 	GSList *group = NULL;
 
 	const gchar *current_model = (chat_active_model && *chat_active_model) ?
 	                             chat_active_model : selected_model;
-	if ((!current_model || !*current_model) && prov && prov->selected_model)
-		current_model = prov->selected_model;
-	if ((!current_model || !*current_model) && models)
-		current_model = (const gchar *)models->data;
+	const gchar *current_prov = ai_provider;
 
-	if (!models)
+	gboolean show_headers = (active_provs > 1 || (provider_configs && g_list_length(provider_configs) > 1));
+	gboolean first_prov = TRUE;
+
+	GList *prov_list = provider_configs;
+	GList *fallback_list = NULL;
+	if (!prov_list)
 	{
-		GtkWidget *item = gtk_menu_item_new_with_label(_("No models available"));
-		gtk_widget_set_sensitive(item, FALSE);
-		gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+		AIProviderConfig *p = ai_provider_find_by_name(ai_provider);
+		if (p && p->check_passed)
+		{
+			fallback_list = g_list_append(NULL, p);
+			prov_list = fallback_list;
+		}
 	}
-	else
+
+	for (GList *lp = prov_list; lp != NULL; lp = lp->next)
 	{
+		AIProviderConfig *prov = (AIProviderConfig *)lp->data;
+		if (!prov || !prov->check_passed)
+			continue;
+
+		gboolean needs_free = FALSE;
+		GList *models = chat_get_available_models(prov, &needs_free);
+		if (!models)
+			continue;
+
+		if (show_headers)
+		{
+			if (!first_prov)
+			{
+				GtkWidget *sep = gtk_separator_menu_item_new();
+				gtk_menu_shell_append(GTK_MENU_SHELL(menu), sep);
+			}
+
+			/* Provider section header */
+			GtkWidget *hdr = gtk_menu_item_new_with_label(prov->name);
+			gtk_widget_set_sensitive(hdr, FALSE);
+			GtkWidget *hlbl = gtk_bin_get_child(GTK_BIN(hdr));
+			if (GTK_IS_LABEL(hlbl))
+			{
+				gchar *esc = g_markup_escape_text(prov->name, -1);
+				gchar *hmarkup = g_strdup_printf("<span size=\"small\" weight=\"bold\" color=\"#89b4fa\">%s</span>", esc);
+				gtk_label_set_markup(GTK_LABEL(hlbl), hmarkup);
+				g_free(hmarkup);
+				g_free(esc);
+			}
+			gtk_menu_shell_append(GTK_MENU_SHELL(menu), hdr);
+		}
+		first_prov = FALSE;
+
 		for (GList *l = models; l != NULL; l = l->next)
 		{
 			const gchar *m = (const gchar *)l->data;
 			if (!m || !*m)
 				continue;
 
-			const gchar *alias = prov ? ai_provider_get_model_alias(prov, m) : NULL;
+			const gchar *alias = ai_provider_get_model_alias(prov, m);
 			gchar *label_str = NULL;
 			if (alias && *alias)
 				label_str = g_strdup_printf("%s (%s)", alias, m);
@@ -1856,7 +2179,8 @@ static void on_chat_model_button_clicked(GtkButton *btn, gpointer user_data)
 			GtkWidget *item = gtk_radio_menu_item_new_with_label(group, label_str);
 			group = gtk_radio_menu_item_get_group(GTK_RADIO_MENU_ITEM(item));
 
-			gboolean is_current = (g_strcmp0(m, current_model) == 0);
+			gboolean is_current = (g_strcmp0(prov->name, current_prov) == 0 &&
+			                       g_strcmp0(m, current_model) == 0);
 			if (is_current)
 			{
 				gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(item), TRUE);
@@ -1873,18 +2197,25 @@ static void on_chat_model_button_clicked(GtkButton *btn, gpointer user_data)
 
 			g_free(label_str);
 
+			ChatModelSelectData *data = g_new0(ChatModelSelectData, 1);
+			data->provider_name = g_strdup(prov->name);
+			data->model_name = g_strdup(m);
+
 			g_signal_connect_data(item, "activate", G_CALLBACK(on_chat_model_selected),
-			                      g_strdup(m), (GClosureNotify)g_free, 0);
+			                      data, (GClosureNotify)chat_model_select_data_free, 0);
 			gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
 		}
+
+		if (needs_free)
+			g_list_free_full(models, g_free);
 	}
 
-	if (needs_free)
-		g_list_free_full(models, g_free);
+	if (fallback_list)
+		g_list_free(fallback_list);
 
 	gtk_widget_show_all(menu);
 	gtk_menu_popup_at_widget(GTK_MENU(menu), GTK_WIDGET(btn),
-	                         GDK_GRAVITY_SOUTH_WEST, GDK_GRAVITY_NORTH_WEST, NULL);
+	                         GDK_GRAVITY_NORTH_WEST, GDK_GRAVITY_SOUTH_WEST, NULL);
 }
 
 GtkWidget *chat_panel_create(void)
@@ -1967,14 +2298,13 @@ GtkWidget *chat_panel_create(void)
 	}
 
 	/* Input area */
-	GtkWidget *input_hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
-	gtk_container_set_border_width(GTK_CONTAINER(input_hbox), 4);
+	GtkWidget *input_vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+	gtk_container_set_border_width(GTK_CONTAINER(input_vbox), 4);
 
 	chat_input_scroll = gtk_scrolled_window_new(NULL, NULL);
 	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(chat_input_scroll),
 	                               GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
 	gtk_scrolled_window_set_shadow_type(GTK_SCROLLED_WINDOW(chat_input_scroll), GTK_SHADOW_IN);
-	gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(chat_input_scroll), 36);
 
 	chat_input_textview = gtk_text_view_new();
 	gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(chat_input_textview), GTK_WRAP_WORD_CHAR);
@@ -1984,34 +2314,67 @@ GtkWidget *chat_panel_create(void)
 	gtk_text_view_set_bottom_margin(GTK_TEXT_VIEW(chat_input_textview), 6);
 
 	GtkTextBuffer *buf = gtk_text_view_get_buffer(GTK_TEXT_VIEW(chat_input_textview));
-	g_signal_connect(buf, "changed", G_CALLBACK(update_chat_input_height), NULL);
+	g_signal_connect(buf, "changed", G_CALLBACK(on_chat_input_buffer_changed), NULL);
+	g_signal_connect(buf, "insert-text", G_CALLBACK(on_chat_input_insert_text), NULL);
 	g_signal_connect(chat_input_textview, "key-press-event", G_CALLBACK(on_chat_input_key_press), NULL);
+	g_signal_connect(chat_input_textview, "size-allocate", G_CALLBACK(on_chat_input_size_allocate), NULL);
 
 	gtk_container_add(GTK_CONTAINER(chat_input_scroll), chat_input_textview);
 
-	GtkWidget *action_vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
-	gtk_widget_set_valign(action_vbox, GTK_ALIGN_END);
+	/* Command row: N F A     C        M S */
+	GtkWidget *cmd_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
 
+	/* N: 'New conversation' button (icon only with tooltip) */
+	GtkWidget *btn_new_chat = create_icon_button("document-new-symbolic", "+", _("New conversation"));
+	g_signal_connect(btn_new_chat, "clicked", G_CALLBACK(on_new_chat_clicked), NULL);
+	gtk_box_pack_start(GTK_BOX(cmd_row), btn_new_chat, FALSE, FALSE, 0);
+
+	/* F: '+'/'Add file' button (icon only with tooltip; placeholder) */
+	GtkWidget *btn_add_file = create_icon_button("list-add-symbolic", "+", _("Add file"));
+	gtk_widget_set_sensitive(btn_add_file, FALSE);
+	gtk_box_pack_start(GTK_BOX(cmd_row), btn_add_file, FALSE, FALSE, 0);
+
+	/* A: 'Attachments' button (icon only with tooltip; placeholder) */
+	GtkWidget *btn_attachments = create_icon_button("mail-attachment-symbolic", "@", _("Attachments"));
+	gtk_widget_set_sensitive(btn_attachments, FALSE);
+	gtk_box_pack_start(GTK_BOX(cmd_row), btn_attachments, FALSE, FALSE, 0);
+
+	/* C: character count label */
+	chat_char_count_label = gtk_label_new(NULL);
+	gtk_widget_set_halign(chat_char_count_label, GTK_ALIGN_CENTER);
+	gtk_widget_set_valign(chat_char_count_label, GTK_ALIGN_CENTER);
+	gtk_style_context_add_class(gtk_widget_get_style_context(chat_char_count_label), "dim-label");
+	gtk_box_pack_start(GTK_BOX(cmd_row), chat_char_count_label, TRUE, TRUE, 0);
+
+	/* M: AI-provider/model combo button with drop-down icon */
 	chat_model_button = gtk_button_new();
-	GtkWidget *model_icon = gtk_image_new_from_icon_name("system-run-symbolic", GTK_ICON_SIZE_BUTTON);
-	gtk_button_set_image(GTK_BUTTON(chat_model_button), model_icon);
-	gtk_widget_set_valign(chat_model_button, GTK_ALIGN_END);
+	GtkWidget *m_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+	chat_model_label = gtk_label_new(NULL);
+	gtk_box_pack_start(GTK_BOX(m_box), chat_model_label, FALSE, FALSE, 0);
+
+	icon_theme = gtk_icon_theme_get_default();
+	if (icon_theme && gtk_icon_theme_has_icon(icon_theme, "pan-down-symbolic"))
+		chat_model_dropdown_icon = gtk_image_new_from_icon_name("pan-down-symbolic", GTK_ICON_SIZE_BUTTON);
+	else
+		chat_model_dropdown_icon = gtk_label_new("▾");
+	gtk_box_pack_start(GTK_BOX(m_box), chat_model_dropdown_icon, FALSE, FALSE, 0);
+
+	gtk_container_add(GTK_CONTAINER(chat_model_button), m_box);
 	g_signal_connect(chat_model_button, "clicked", G_CALLBACK(on_chat_model_button_clicked), NULL);
-	update_chat_model_button_tooltip();
+	gtk_box_pack_start(GTK_BOX(cmd_row), chat_model_button, FALSE, FALSE, 0);
 
-	GtkWidget *send_button = gtk_button_new();
-	GtkWidget *send_icon = gtk_image_new_from_icon_name("mail-send-symbolic", GTK_ICON_SIZE_BUTTON);
-	gtk_button_set_image(GTK_BUTTON(send_button), send_icon);
-	gtk_widget_set_tooltip_text(send_button, _("Send"));
-	gtk_widget_set_valign(send_button, GTK_ALIGN_END);
+	/* S: send button (icon only with tooltip) */
+	GtkWidget *send_button = create_icon_button("mail-send-symbolic", ">", _("Send"));
 	g_signal_connect(send_button, "clicked", G_CALLBACK(on_send_button_clicked), NULL);
+	gtk_box_pack_start(GTK_BOX(cmd_row), send_button, FALSE, FALSE, 0);
 
-	gtk_box_pack_start(GTK_BOX(action_vbox), chat_model_button, FALSE, FALSE, 0);
-	gtk_box_pack_start(GTK_BOX(action_vbox), send_button, FALSE, FALSE, 0);
+	gtk_box_pack_start(GTK_BOX(input_vbox), chat_input_scroll, FALSE, FALSE, 0);
+	gtk_box_pack_start(GTK_BOX(input_vbox), cmd_row, FALSE, FALSE, 0);
+	gtk_box_pack_start(GTK_BOX(chat_vbox), input_vbox, FALSE, FALSE, 0);
 
-	gtk_box_pack_start(GTK_BOX(input_hbox), chat_input_scroll, TRUE, TRUE, 0);
-	gtk_box_pack_start(GTK_BOX(input_hbox), action_vbox, FALSE, FALSE, 0);
-	gtk_box_pack_start(GTK_BOX(chat_vbox), input_hbox, FALSE, FALSE, 0);
+	update_chat_model_button();
+	update_chat_input_height(buf, NULL);
+	update_chat_input_char_count(buf);
 
 	gtk_widget_show_all(chat_vbox);
 
@@ -2081,6 +2444,9 @@ void chat_panel_cleanup(void)
 	active_req_model = NULL;
 	active_req_model_id = 0;
 	chat_model_button = NULL;
+	chat_model_label = NULL;
+	chat_model_dropdown_icon = NULL;
+	chat_char_count_label = NULL;
 
 	if (current_viewer && current_viewer->destroy)
 		current_viewer->destroy();

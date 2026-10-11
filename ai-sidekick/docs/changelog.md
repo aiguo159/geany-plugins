@@ -4,6 +4,28 @@ All notable changes, feature additions, and key bug fixes for the AI-Sidekick Ge
 
 ---
 
+## [0.1.7] - 2026-10-11
+
+### Added
+- **Chat Input UI Refactor**:
+  - **New Input Layout (`input_vbox`)**: Replaced the horizontal input row with a stacked layout where the multiline text input sits above a command bar formatted as `N F A     C        M S`.
+  - **Auto-Growing Input Box**: Input area begins at 1.5 line height and automatically expands dynamically by one line per newly created line up to a hidden configurable limit `chat_input_max_lines` (default: 10, keyfile setting under `[general]`, unexposed in Preferences UI).
+  - **Character Counter & Input Limit (C)**: Added a centered character count label (`chat_char_count_label`) displaying current character count and limit (e.g., `'25'` when unlimited, or `'121/4000'` when limited). Enforces a hidden configurable limit `chat_input_max_chars` (default: 4000, 0 = no limit, keyfile setting under `[general]`, unexposed in Preferences UI), truncating/blocking input beyond the limit.
+  - **Provider & Model Combo Selector (M)**: Added an in-row combo selector button displaying the active AI provider/model combo name (or alias) alongside a drop-down icon (`pan-down-symbolic`). The model selection drop-down strictly filters and only lists AI-providers that have passed 'Check' (`check_passed == TRUE`). The drop-down icon is automatically grayed out (insensitive) when only one AI provider with a single model is enabled across all providers that have passed Check. Supports selecting enabled models across validated providers with categorized radio items.
+  - **Icon-Only Command Buttons**:
+    - `N`: 'New conversation' button (`document-new-symbolic`, tooltip: "New conversation").
+    - `F`: '+'/'Add file' button (`list-add-symbolic`, tooltip: "Add file", placeholder).
+    - `A`: 'Attachments' button (`mail-attachment-symbolic`, tooltip: "Attachments", placeholder).
+    - `S`: 'Send' button (`mail-send-symbolic`, tooltip: "Send").
+  - Removed model selection from header command row (`top_bar`).
+  - Added comprehensive automated integration tests in `test/integration/test_chat_history.c` verifying the widget hierarchy, character counting, limit blocking, auto-grow behavior, and combo button state.
+- **Response Message Role Titles (`System` for 3, `Error` for 4)**:
+  - Fixed sender name and role title resolution across all viewers (GTK viewer and HTML/Markdown exports): when a response message has role `4` (`AI_ROLE_ERROR`) or role `3` (`AI_ROLE_TOOL` / System), the viewer displays `'Error'` and `'System'` respectively as the header/role title, rather than falling back to or displaying the model name (`ai_model_id`).
+  - Added real-time sender name update via `viewer->update_message_sender_name()` to dynamically switch role titles to `'Error'` upon streaming errors.
+  - Added unit test cases in `test/unit/test_gtk_viewer_and_export.c` and integration tests in `test/integration/test_chat_history.c` verifying role 3 and role 4 display titles.
+
+---
+
 ## [0.1.6] - 2026-10-06
 
 ### Added

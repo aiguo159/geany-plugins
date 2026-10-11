@@ -213,9 +213,29 @@ static void test_html_conversation_render(void)
 	m2.second_timestamp = 1775000016000LL;
 	m2.status = AI_MESSAGE_STATUS_COMPLETED;
 
+	AIMessageInfo m3 = {0};
+	m3.id = 3;
+	m3.role = 4; /* AI_ROLE_ERROR */
+	m3.content = "API connection error.";
+	m3.first_timestamp = 1775000020000LL;
+	m3.second_timestamp = 1775000021000LL;
+	m3.status = AI_MESSAGE_STATUS_COMPLETED;
+	m3.ai_model_id = 1;
+
+	AIMessageInfo m4 = {0};
+	m4.id = 4;
+	m4.role = 3; /* AI_ROLE_TOOL / System */
+	m4.content = "Tool executed successfully.";
+	m4.first_timestamp = 1775000022000LL;
+	m4.second_timestamp = 1775000023000LL;
+	m4.status = AI_MESSAGE_STATUS_COMPLETED;
+	m4.ai_model_id = 1;
+
 	GList *list = NULL;
 	list = g_list_append(list, &m1);
 	list = g_list_append(list, &m2);
+	list = g_list_append(list, &m3);
+	list = g_list_append(list, &m4);
 
 	gchar *html = fn_render_html_conv(list, "Algebra Chat");
 	g_list_free(list);
@@ -223,6 +243,10 @@ static void test_html_conversation_render(void)
 	g_assert_nonnull(html);
 	g_assert_nonnull(strstr(html, "<article data-role=\"user\" id=\"msg-1\">"));
 	g_assert_nonnull(strstr(html, "<article data-role=\"ai\" id=\"msg-2\">"));
+	g_assert_nonnull(strstr(html, "<article data-role=\"error\" id=\"msg-3\">"));
+	g_assert_nonnull(strstr(html, "<strong>Error</strong>"));
+	g_assert_nonnull(strstr(html, "<article data-role=\"system\" id=\"msg-4\">"));
+	g_assert_nonnull(strstr(html, "<strong>System</strong>"));
 	g_assert_nonnull(strstr(html, "+15s"));
 	g_assert_nonnull(strstr(html, "<details class=\"thinking-block\">"));
 	g_assert_nonnull(strstr(html, "MathJax"));
@@ -392,8 +416,28 @@ static void test_markdown_conversation_render(void)
 		.second_timestamp = 1770000003,
 		.status = AI_MESSAGE_STATUS_SENT
 	};
+	AIMessageInfo m3 = {
+		.id = 3,
+		.role = 4, /* AI_ROLE_ERROR */
+		.content = "API timeout reached.",
+		.first_timestamp = 1770000004,
+		.second_timestamp = 1770000005,
+		.status = AI_MESSAGE_STATUS_COMPLETED,
+		.ai_model_id = 1
+	};
+	AIMessageInfo m4 = {
+		.id = 4,
+		.role = 3, /* AI_ROLE_TOOL / System */
+		.content = "Environment variable initialized.",
+		.first_timestamp = 1770000006,
+		.second_timestamp = 1770000007,
+		.status = AI_MESSAGE_STATUS_COMPLETED,
+		.ai_model_id = 1
+	};
 	messages = g_list_append(messages, &m1);
 	messages = g_list_append(messages, &m2);
+	messages = g_list_append(messages, &m3);
+	messages = g_list_append(messages, &m4);
 
 	gchar *md = fn_render_markdown_conv(messages, "Test Session");
 	g_assert_nonnull(md);
@@ -402,6 +446,10 @@ static void test_markdown_conversation_render(void)
 	g_assert_nonnull(strstr(md, "What is 2+2?"));
 	g_assert_nonnull(strstr(md, "## AI Assistant"));
 	g_assert_nonnull(strstr(md, "It is 4."));
+	g_assert_nonnull(strstr(md, "## Error"));
+	g_assert_nonnull(strstr(md, "API timeout reached."));
+	g_assert_nonnull(strstr(md, "## System"));
+	g_assert_nonnull(strstr(md, "Environment variable initialized."));
 	g_free(md);
 	g_list_free(messages);
 }
@@ -736,6 +784,63 @@ static void test_gtk_viewer_get_user_messages_and_jump(void)
 	viewer->destroy();
 }
 
+static void test_gtk_viewer_role_sender_names(void)
+{
+	AiSidekickViewer *viewer = fn_viewer_gtk_get();
+	g_assert_nonnull(viewer);
+	g_assert_nonnull(viewer->update_message_sender_name);
+
+	GtkWidget *widget = viewer->create_widget();
+	g_assert_nonnull(widget);
+
+	/* 1. Append message with explicit sender_name = "Error" */
+	viewer->append_ai_placeholder("a_err_1", "10:00:00pm", "Error");
+	viewer->finalize_ai_message("a_err_1", "Error message body", FALSE);
+
+	/* 2. Append message with explicit sender_name = "System" */
+	viewer->append_ai_placeholder("a_sys_1", "10:00:01pm", "System");
+	viewer->finalize_ai_message("a_sys_1", "System message body", FALSE);
+
+	/* 3. Append normal AI message, then dynamically update to "Error" */
+	viewer->append_ai_placeholder("a_dyn_1", "10:00:02pm", "gpt-4o");
+	viewer->update_message_sender_name("a_dyn_1", "Error");
+	viewer->finalize_ai_message("a_dyn_1", "Dynamic error occurred", FALSE);
+
+	/* 4. Append normal AI message, then dynamically update to "System" */
+	viewer->append_ai_placeholder("a_dyn_2", "10:00:03pm", "gpt-4o");
+	viewer->update_message_sender_name("a_dyn_2", "System");
+	viewer->finalize_ai_message("a_dyn_2", "Dynamic system message", FALSE);
+
+	GtkWidget *child = gtk_bin_get_child(GTK_BIN(widget));
+	GtkWidget *list_box = GTK_IS_VIEWPORT(child) ? gtk_bin_get_child(GTK_BIN(child)) : child;
+	GList *rows = gtk_container_get_children(GTK_CONTAINER(list_box));
+	g_assert_cmpint(g_list_length(rows), ==, 4);
+
+	GtkWidget *r_err = GTK_WIDGET(g_list_nth_data(rows, 0));
+	GtkWidget *r_sys = GTK_WIDGET(g_list_nth_data(rows, 1));
+	GtkWidget *r_dyn1 = GTK_WIDGET(g_list_nth_data(rows, 2));
+	GtkWidget *r_dyn2 = GTK_WIDGET(g_list_nth_data(rows, 3));
+
+	GtkWidget *lbl_err = (GtkWidget *)g_object_get_data(G_OBJECT(r_err), "role-label");
+	GtkWidget *lbl_sys = (GtkWidget *)g_object_get_data(G_OBJECT(r_sys), "role-label");
+	GtkWidget *lbl_dyn1 = (GtkWidget *)g_object_get_data(G_OBJECT(r_dyn1), "role-label");
+	GtkWidget *lbl_dyn2 = (GtkWidget *)g_object_get_data(G_OBJECT(r_dyn2), "role-label");
+
+	g_assert_nonnull(lbl_err);
+	g_assert_nonnull(lbl_sys);
+	g_assert_nonnull(lbl_dyn1);
+	g_assert_nonnull(lbl_dyn2);
+
+	g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(lbl_err)), ==, "Error");
+	g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(lbl_sys)), ==, "System");
+	g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(lbl_dyn1)), ==, "Error");
+	g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(lbl_dyn2)), ==, "System");
+
+	g_list_free(rows);
+	viewer->clear();
+	viewer->destroy();
+}
+
 int main(int argc, char *argv[])
 {
 	gtk_init(&argc, &argv);
@@ -756,6 +861,7 @@ int main(int argc, char *argv[])
 	g_test_add_func("/gtk_viewer/message_collapse_expand", test_gtk_viewer_message_collapse_expand);
 	g_test_add_func("/gtk_viewer/bulk_collapse_expand", test_gtk_viewer_bulk_collapse_expand);
 	g_test_add_func("/gtk_viewer/get_user_messages_and_jump", test_gtk_viewer_get_user_messages_and_jump);
+	g_test_add_func("/gtk_viewer/role_sender_names", test_gtk_viewer_role_sender_names);
 
 	return g_test_run();
 }
