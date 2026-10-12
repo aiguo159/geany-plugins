@@ -28,7 +28,7 @@ This document is a rapid onboarding guide and behavioral contract for AI develop
 cd <repo-root>/geany-plugins.git/ai-sidekick && make -j16
 
 # Shortcut: install compiled binary directly to Geany's plugin path:
-cp src/.libs/ai_sidekick.so src/ai_sidekick.la /opt/lib/geany/
+./inst-ai_sk.sh  # or: cp src/.libs/ai_sidekick.so src/ai_sidekick.la /opt/lib/geany/
 
 # Run the automated test suite (all 13 unit & integration tests):
 make -C test check

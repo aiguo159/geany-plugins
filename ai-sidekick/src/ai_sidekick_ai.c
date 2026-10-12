@@ -28,11 +28,34 @@
 #include "ai_sidekick_ai.h"
 #include "ai_sidekick_chat.h"
 #include "ai_sidekick_db.h"
+#include "ai_sidekick_attachment.h"
 
 typedef struct {
 	AiResponseCallback callback;
 	gpointer user_data;
 } AiRequestContext;
+
+static gchar *get_effective_message_content(AIMessageInfo *m)
+{
+	if (!m || !m->content)
+		return NULL;
+	if (m->role == AI_ROLE_USER && m->attach_list && *m->attach_list)
+	{
+		GList *att_ids = db_message_get_attachment_ids(m->id);
+		if (att_ids)
+		{
+			gchar *formatted_att = ai_sidekick_attachment_format_for_prompt(att_ids);
+			g_list_free_full(att_ids, g_free);
+			if (formatted_att)
+			{
+				gchar *full = g_strdup_printf("%s%s", m->content, formatted_att);
+				g_free(formatted_att);
+				return full;
+			}
+		}
+	}
+	return g_strdup(m->content);
+}
 
 static void on_ai_response_received(GObject *session, GAsyncResult *result, gpointer user_data)
 {
@@ -284,6 +307,7 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 			if (last_role && strcmp(last_role, role_str) == 0)
 				continue;
 
+			gchar *eff_content = get_effective_message_content(m);
 			json_builder_begin_object(builder);
 			json_builder_set_member_name(builder, "role");
 			json_builder_add_string_value(builder, role_str);
@@ -291,10 +315,11 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 			json_builder_begin_array(builder);
 			json_builder_begin_object(builder);
 			json_builder_set_member_name(builder, "text");
-			json_builder_add_string_value(builder, m->content);
+			json_builder_add_string_value(builder, eff_content ? eff_content : m->content);
 			json_builder_end_object(builder);
 			json_builder_end_array(builder);
 			json_builder_end_object(builder);
+			g_free(eff_content);
 
 			last_role = role_str;
 		}
@@ -364,12 +389,14 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 			if (m->role != AI_ROLE_USER && m->role != AI_ROLE_ASSISTANT && m->role != AI_ROLE_SYSTEM)
 				continue;
 
+			gchar *eff_content = get_effective_message_content(m);
 			json_builder_begin_object(builder);
 			json_builder_set_member_name(builder, "role");
 			json_builder_add_string_value(builder, (m->role == AI_ROLE_ASSISTANT) ? "assistant" : ((m->role == AI_ROLE_SYSTEM) ? "system" : "user"));
 			json_builder_set_member_name(builder, "content");
-			json_builder_add_string_value(builder, m->content);
+			json_builder_add_string_value(builder, eff_content ? eff_content : m->content);
 			json_builder_end_object(builder);
+			g_free(eff_content);
 		}
 
 		json_builder_begin_object(builder);
@@ -424,12 +451,14 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 			if (last_role && strcmp(last_role, role_str) == 0)
 				continue;
 
+			gchar *eff_content = get_effective_message_content(m);
 			json_builder_begin_object(builder);
 			json_builder_set_member_name(builder, "role");
 			json_builder_add_string_value(builder, role_str);
 			json_builder_set_member_name(builder, "content");
-			json_builder_add_string_value(builder, m->content);
+			json_builder_add_string_value(builder, eff_content ? eff_content : m->content);
 			json_builder_end_object(builder);
+			g_free(eff_content);
 
 			last_role = role_str;
 		}
@@ -484,12 +513,14 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 			if (m->role != AI_ROLE_USER && m->role != AI_ROLE_ASSISTANT && m->role != AI_ROLE_SYSTEM)
 				continue;
 
+			gchar *eff_content = get_effective_message_content(m);
 			json_builder_begin_object(builder);
 			json_builder_set_member_name(builder, "role");
 			json_builder_add_string_value(builder, (m->role == AI_ROLE_ASSISTANT) ? "assistant" : ((m->role == AI_ROLE_SYSTEM) ? "system" : "user"));
 			json_builder_set_member_name(builder, "content");
-			json_builder_add_string_value(builder, m->content);
+			json_builder_add_string_value(builder, eff_content ? eff_content : m->content);
 			json_builder_end_object(builder);
+			g_free(eff_content);
 		}
 
 		json_builder_begin_object(builder);
@@ -550,12 +581,14 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 			if (m->role != AI_ROLE_USER && m->role != AI_ROLE_ASSISTANT && m->role != AI_ROLE_SYSTEM)
 				continue;
 
+			gchar *eff_content = get_effective_message_content(m);
 			json_builder_begin_object(builder);
 			json_builder_set_member_name(builder, "role");
 			json_builder_add_string_value(builder, (m->role == AI_ROLE_ASSISTANT) ? "assistant" : ((m->role == AI_ROLE_SYSTEM) ? "system" : "user"));
 			json_builder_set_member_name(builder, "content");
-			json_builder_add_string_value(builder, m->content);
+			json_builder_add_string_value(builder, eff_content ? eff_content : m->content);
 			json_builder_end_object(builder);
+			g_free(eff_content);
 		}
 
 		json_builder_begin_object(builder);

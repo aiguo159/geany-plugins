@@ -28,6 +28,16 @@ gchar *ai_provider = NULL;
 gchar *api_key = NULL;
 gchar *openai_compatible_host = NULL;
 gchar *selected_model = NULL;
+gchar *default_configured_provider = NULL;
+gchar *default_configured_model = NULL;
+
+void ai_sidekick_set_default_configured(const gchar *provider, const gchar *model)
+{
+	g_free(default_configured_provider);
+	default_configured_provider = g_strdup(provider);
+	g_free(default_configured_model);
+	default_configured_model = g_strdup(model);
+}
 gchar *css_theme = NULL;
 gchar *custom_theme_file = NULL;
 gchar *last_system_theme = NULL;
@@ -1488,6 +1498,7 @@ void save_config(void)
 			g_free(sel_key);
 		}
 		update_active_model_id(ai_provider, selected_model);
+		ai_sidekick_set_default_configured(ai_provider, selected_model);
 	}
 	if (css_theme)
 		g_key_file_set_string(config, "general", "css_theme", css_theme);
@@ -1587,6 +1598,7 @@ void init_configuration(void)
 		selected_model = g_strdup("");
 	}
 	update_active_model_id(ai_provider, selected_model);
+	ai_sidekick_set_default_configured(ai_provider, selected_model);
 
 	g_free(css_theme);
 	css_theme = g_key_file_get_string(config, "general", "css_theme", NULL);
@@ -1719,6 +1731,11 @@ void free_configuration(void)
 	g_free(message_font);
 	g_free(thought_font);
 	g_free(math_font);
+
+	g_free(default_configured_provider);
+	default_configured_provider = NULL;
+	g_free(default_configured_model);
+	default_configured_model = NULL;
 
 	config_file = NULL;
 	ai_provider = NULL;

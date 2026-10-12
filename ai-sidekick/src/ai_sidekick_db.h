@@ -75,6 +75,7 @@ typedef struct {
 	gboolean is_deleted;
 	gint64 created_at;
 	gint64 updated_at;
+	gint last_model_id;
 } AIConversationInfo;
 typedef AIConversationInfo AISessionInfo;
 
@@ -103,6 +104,19 @@ typedef struct {
 	gint status;     /* AiMessageStatus */
 	gint64 created_at; /* compatibility: epoch seconds (first_timestamp / 1000) */
 } AIMessageInfo;
+
+typedef struct {
+	gint64 id;
+	gint64 conversation_id;
+	gint64 message_id; /* 0 for pending/uncommitted, > 0 when committed to a message */
+	gchar *original_filename;
+	gchar *stored_path;
+	gint64 file_size;
+	gchar *mime_type;
+	gchar *file_hash;
+	gchar *source_type; /* "local", "url", "cloud" */
+	gint64 created_at;
+} AIAttachmentInfo;
 
 /* Timestamp formatting helper (shared across GTK viewer and HTML export) */
 gchar *ai_sidekick_format_message_timestamp(gint role, gint64 first_ts, gint64 second_ts);
@@ -141,6 +155,8 @@ void db_free_conversation_summary_list(GList *list);
 gchar *ai_sidekick_generate_title_from_text(const gchar *content, gsize max_len);
 gint64 db_get_active_conversation_id(void);
 void db_set_active_conversation_id(gint64 conversation_id);
+gboolean db_conversation_set_last_model_id(gint64 conversation_id, gint model_id);
+gint db_conversation_get_last_model_id(gint64 conversation_id);
 
 /* Conversation Branching */
 typedef struct {
@@ -183,6 +199,23 @@ GList *db_message_list_by_conversation(gint64 conversation_id);
 AIMessageInfo *db_message_get(gint64 message_id);
 void db_free_message_info(AIMessageInfo *info);
 void db_free_message_list(GList *list);
+gboolean db_message_set_attach_list(gint64 message_id, const gchar *attach_list_json);
+GList *db_message_get_attachment_ids(gint64 message_id);
+
+/* Attachments */
+gint64 db_attachment_add(gint64 conversation_id, const gchar *original_filename,
+	const gchar *stored_path, gint64 file_size,
+	const gchar *mime_type, const gchar *file_hash,
+	const gchar *source_type);
+AIAttachmentInfo *db_attachment_get(gint64 id);
+AIAttachmentInfo *db_attachment_find_by_hash(const gchar *hash);
+GList *db_attachment_list_by_conversation(gint64 conversation_id);
+GList *db_attachment_list_by_message(gint64 message_id);
+gboolean db_attachment_commit_to_message(gint64 id, gint64 message_id);
+gboolean db_attachment_delete(gint64 id);
+gboolean db_attachment_is_path_shared(const gchar *stored_path, gint64 exclude_id);
+void db_free_attachment_info(AIAttachmentInfo *info);
+void db_free_attachment_list(GList *list);
 
 /* Legacy message functions */
 gint64 db_message_add(gint64 session_id, const gchar *role, const gchar *content, gint ai_model_id);

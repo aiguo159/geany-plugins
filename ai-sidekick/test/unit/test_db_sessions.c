@@ -428,6 +428,48 @@ int main(void)
 	db_free_conversation_summary_list(summaries);
 	g_print("   PASS: Auto-titling & db_conversation_list_summaries verified\n\n");
 
+	/* 7b. Test Conversation Last-Used Model Persistence & Fallback */
+	g_print("7b. Testing conversation last-used model ID persistence & fallback...\n");
+	gint64 conv_model_test = db_conversation_create("Model Memory Test");
+	g_assert_cmpint(conv_model_test, >, 0);
+
+	/* Set last model ID explicitly to id2 (Claude) */
+	gboolean set_m_ok = db_conversation_set_last_model_id(conv_model_test, id2);
+	g_assert_true(set_m_ok);
+	gint got_m_id = db_conversation_get_last_model_id(conv_model_test);
+	g_assert_cmpint(got_m_id, ==, id2);
+
+	/* Check via db_conversation_get() */
+	AIConversationInfo *info_m = db_conversation_get(conv_model_test);
+	g_assert_nonnull(info_m);
+	g_assert_cmpint(info_m->last_model_id, ==, id2);
+	db_free_conversation_info(info_m);
+
+	/* Test branching inherits last_model_id */
+	gint64 conv_branched = db_conversation_branch(conv_model_test, 0, "Branched Memory Test");
+	g_assert_cmpint(conv_branched, >, 0);
+	gint got_branch_m_id = db_conversation_get_last_model_id(conv_branched);
+	g_assert_cmpint(got_branch_m_id, ==, id2);
+
+	/* Test fallback: create conversation without last_model_id (e.g. set to 0) */
+	db_conversation_set_last_model_id(conv_model_test, 0);
+	g_assert_cmpint(db_conversation_get_last_model_id(conv_model_test), ==, 0);
+
+	/* Add a user message with id3 (Gemini) */
+	gint64 msg_fb = db_message_add_user_request(conv_model_test, "Fallback model check", id3, AI_MESSAGE_STATUS_COMPLETED);
+	g_assert_cmpint(msg_fb, >, 0);
+
+	/* db_conversation_get_last_model_id should now fall back to id3 and backfill */
+	gint fb_m_id = db_conversation_get_last_model_id(conv_model_test);
+	g_assert_cmpint(fb_m_id, ==, id3);
+
+	/* Subsequent direct query to conversation info confirms backfill was written to conversations table */
+	AIConversationInfo *info_fb = db_conversation_get(conv_model_test);
+	g_assert_nonnull(info_fb);
+	g_assert_cmpint(info_fb->last_model_id, ==, id3);
+	db_free_conversation_info(info_fb);
+	g_print("   PASS: Last model persistence, branching inheritance & message fallback verified\n\n");
+
 	/* 8. Test FTS5 Full-Text Search and Target Filtering */
 	g_print("8. Testing SQLite FTS5 Full-Text Search with Target Flags...\n");
 	GList *search_hits = ai_sidekick_db_search_messages("Glade", AI_SEARCH_TARGET_DEFAULT, 10);

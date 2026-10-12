@@ -26,7 +26,8 @@ UNIT_TESTS := \
 	unit/test_mathjax \
 	unit/test_db_sessions \
 	unit/test_branching \
-	unit/test_gtk_viewer_and_export
+	unit/test_gtk_viewer_and_export \
+	unit/test_attachments
 
 INTEGRATION_TESTS := \
 	integration/test_modular_split \
@@ -65,6 +66,9 @@ $(BUILD_DIR)/unit/test_branching: $(SRCDIR)/unit/test_branching.c $(SRC_PLUGIN_D
 
 $(BUILD_DIR)/unit/test_gtk_viewer_and_export: $(SRCDIR)/unit/test_gtk_viewer_and_export.c | $(BUILD_DIR)/unit
 	$(CC) $(CFLAGS) $< -o $@ $(GEANY_FLAGS)
+
+$(BUILD_DIR)/unit/test_attachments: $(SRCDIR)/unit/test_attachments.c $(SRC_PLUGIN_DIR)/src/ai_sidekick_db.c $(SRC_PLUGIN_DIR)/src/ai_sidekick_attachment.c | $(BUILD_DIR)/unit
+	$(CC) $(CFLAGS) -I$(SRC_PLUGIN_DIR)/src $^ -o $@ $(GEANY_FLAGS)
 
 # Integration test rules
 $(BUILD_DIR)/integration/%: $(SRCDIR)/integration/%.c | $(BUILD_DIR)/integration

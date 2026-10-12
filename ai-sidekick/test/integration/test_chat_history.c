@@ -101,6 +101,28 @@ static GtkWidget *find_widget_by_tooltip(GtkWidget *widget, const gchar *tooltip
 	return NULL;
 }
 
+static GtkWidget *find_widget_by_class(GtkWidget *widget, const gchar *cls)
+{
+	if (!widget) return NULL;
+	if (gtk_style_context_has_class(gtk_widget_get_style_context(widget), cls))
+		return widget;
+	if (GTK_IS_CONTAINER(widget))
+	{
+		GList *children = gtk_container_get_children(GTK_CONTAINER(widget));
+		for (GList *l = children; l != NULL; l = l->next)
+		{
+			GtkWidget *found = find_widget_by_class(GTK_WIDGET(l->data), cls);
+			if (found)
+			{
+				g_list_free(children);
+				return found;
+			}
+		}
+		g_list_free(children);
+	}
+	return NULL;
+}
+
 static GtkWidget *find_button_by_label(GtkWidget *widget, const gchar *label_sub)
 {
 	if (!widget) return NULL;
@@ -1004,10 +1026,10 @@ int main(int argc, char **argv)
 	g_assert_nonnull(n_btn);
 	GtkWidget *f_btn = find_widget_by_tooltip(chat_root, "Add file");
 	g_assert_nonnull(f_btn);
-	g_assert_false(gtk_widget_get_sensitive(f_btn));
+	g_assert_true(gtk_widget_get_sensitive(f_btn));
 	GtkWidget *a_btn = find_widget_by_tooltip(chat_root, "Attachments");
 	g_assert_nonnull(a_btn);
-	g_assert_false(gtk_widget_get_sensitive(a_btn));
+	g_assert_true(gtk_widget_get_sensitive(a_btn));
 	GtkWidget *s_btn = find_widget_by_tooltip(chat_root, "Send");
 	g_assert_nonnull(s_btn);
 
@@ -1309,6 +1331,182 @@ int main(int argc, char **argv)
 	g_print("    PASS: Role 4 displays 'Error' and Role 3 displays 'System'\n");
 
 	g_print("   PASS: Input UI refactor, character counter, auto-grow & model button verified\n\n");
+
+	/* -----------------------------------------------------------------
+	 * 14. Testing In-Panel Attachments Panel ('A' Command) & Drag Handles
+	 * ----------------------------------------------------------------- */
+	g_print("14. Testing In-panel Attachments Panel ('A' command) & resize handles...\n");
+	GtkWidget *att_panel = find_widget_by_class(chat_root, "ai-attachment-panel");
+	g_assert_nonnull(att_panel);
+	g_assert_false(gtk_widget_get_visible(att_panel));
+
+	/* Verify top handle and right handle exist */
+	GtkWidget *handle_top = find_widget_by_class(att_panel, "ai-attachment-handle-top");
+	GtkWidget *handle_right = find_widget_by_class(att_panel, "ai-attachment-handle-right");
+	g_assert_nonnull(handle_top);
+	g_assert_nonnull(handle_right);
+
+	/* Click 'A' button to show attachments panel */
+	gtk_button_clicked(GTK_BUTTON(a_btn));
+	while (gtk_events_pending()) gtk_main_iteration();
+	g_assert_true(gtk_widget_get_visible(att_panel));
+
+	/* Close button at top-right */
+	GtkWidget *att_close = find_widget_by_tooltip(att_panel, "Close attachments panel");
+	g_assert_nonnull(att_close);
+
+	/* Click 'X' close button to hide panel */
+	gtk_button_clicked(GTK_BUTTON(att_close));
+	while (gtk_events_pending()) gtk_main_iteration();
+	g_assert_false(gtk_widget_get_visible(att_panel));
+
+	/* Click 'A' button to reopen panel */
+	gtk_button_clicked(GTK_BUTTON(a_btn));
+	while (gtk_events_pending()) gtk_main_iteration();
+	g_assert_true(gtk_widget_get_visible(att_panel));
+
+	/* Click 'A' button again to toggle hide panel */
+	gtk_button_clicked(GTK_BUTTON(a_btn));
+	while (gtk_events_pending()) gtk_main_iteration();
+	g_assert_false(gtk_widget_get_visible(att_panel));
+
+	/* Test popup-like dismissal: Escape key press */
+	gtk_button_clicked(GTK_BUTTON(a_btn));
+	while (gtk_events_pending()) gtk_main_iteration();
+	g_assert_true(gtk_widget_get_visible(att_panel));
+
+	GdkEvent *esc_ev = gdk_event_new(GDK_KEY_PRESS);
+	esc_ev->key.window = g_object_ref(gtk_widget_get_window(chat_root));
+	esc_ev->key.send_event = TRUE;
+	esc_ev->key.keyval = GDK_KEY_Escape;
+	gdk_event_put(esc_ev);
+	gdk_event_free(esc_ev);
+	while (gtk_events_pending()) gtk_main_iteration();
+	g_assert_false(gtk_widget_get_visible(att_panel));
+
+	/* Test popup-like dismissal: Click outside panel (on chat_root / chat_textview) */
+	gtk_button_clicked(GTK_BUTTON(a_btn));
+	while (gtk_events_pending()) gtk_main_iteration();
+	g_assert_true(gtk_widget_get_visible(att_panel));
+
+	GdkEvent *click_out = gdk_event_new(GDK_BUTTON_PRESS);
+	click_out->button.window = g_object_ref(gtk_widget_get_window(chat_root));
+	click_out->button.send_event = TRUE;
+	click_out->button.x = 2;
+	click_out->button.y = 2;
+	click_out->button.button = 1;
+	gdk_event_put(click_out);
+	gdk_event_free(click_out);
+	while (gtk_events_pending()) gtk_main_iteration();
+	g_assert_false(gtk_widget_get_visible(att_panel));
+	g_print("   PASS: In-panel Attachments Panel ('A' button) toggles, contains close button and handles, dismisses on Escape and outside click\n\n");
+
+	/* -----------------------------------------------------------------
+	 * 15. Testing Per-Conversation AI Provider & Model Memory & Restoration
+	 * ----------------------------------------------------------------- */
+	g_print("15. Testing per-conversation AI Provider & Model memory and restoration...\n");
+
+	void (*set_def_conf_fn)(const gchar*, const gchar*) = NULL;
+	g_module_symbol(mod, "ai_sidekick_set_default_configured", (gpointer*)&set_def_conf_fn);
+	g_assert_nonnull(set_def_conf_fn);
+	set_def_conf_fn("OpenAI", "gpt-4o");
+
+	gchar **def_prov_ptr = NULL;
+	gchar **def_model_ptr = NULL;
+	g_module_symbol(mod, "default_configured_provider", (gpointer*)&def_prov_ptr);
+	g_module_symbol(mod, "default_configured_model", (gpointer*)&def_model_ptr);
+	g_assert_nonnull(def_prov_ptr);
+	g_assert_nonnull(def_model_ptr);
+	g_assert_cmpstr(*def_prov_ptr, ==, "OpenAI");
+	g_assert_cmpstr(*def_model_ptr, ==, "gpt-4o");
+
+	/* Create two conversations in DB */
+	gint64 c_mem1 = db_conv_create_fn("Conv Default OpenAI");
+	gint64 c_mem2 = db_conv_create_fn("Conv Claude Model");
+	g_assert_cmpint(c_mem1, >, 0);
+	g_assert_cmpint(c_mem2, >, 0);
+
+	gint (*db_alloc_model_fn)(const gchar*, const gchar*) = NULL;
+	g_module_symbol(mod, "db_get_or_create_model_id", (gpointer*)&db_alloc_model_fn);
+	g_assert_nonnull(db_alloc_model_fn);
+	gint m_openai_id = db_alloc_model_fn("OpenAI", "gpt-4o");
+	gint m_claude_id = db_alloc_model_fn("Claude", "claude-3-7-sonnet-20250219");
+
+	gboolean (*db_set_last_m_fn)(gint64, gint) = NULL;
+	g_module_symbol(mod, "db_conversation_set_last_model_id", (gpointer*)&db_set_last_m_fn);
+	g_assert_nonnull(db_set_last_m_fn);
+	db_set_last_m_fn(c_mem1, m_openai_id);
+	db_set_last_m_fn(c_mem2, m_claude_id);
+
+	/* Ensure Claude provider is known in provider_configs */
+	AIProviderConfig *claude_cfg = ai_provider_config_new_fn("Claude", "Claude", "test-key-claude", NULL);
+	claude_cfg->check_passed = TRUE;
+	claude_cfg->models = g_list_append(NULL, g_strdup("claude-3-7-sonnet-20250219"));
+	claude_cfg->allowed_models = g_list_append(NULL, g_strdup("claude-3-7-sonnet-20250219"));
+	*provider_configs_ptr = g_list_append(*provider_configs_ptr, claude_cfg);
+
+	/* Refresh history treeview */
+	history_refresh_fn(hp);
+	while (gtk_events_pending()) gtk_main_iteration();
+
+	/* Activate c_mem2 (Claude) in tree view */
+	GtkTreeModel *t_model = gtk_tree_view_get_model(GTK_TREE_VIEW(tv));
+	GtkTreeIter t_iter;
+	gboolean valid = gtk_tree_model_get_iter_first(t_model, &t_iter);
+	gboolean activated_c2 = FALSE;
+	while (valid)
+	{
+		gint64 row_conv_id = 0;
+		gtk_tree_model_get(t_model, &t_iter, 0, &row_conv_id, -1);
+		if (row_conv_id == c_mem2)
+		{
+			GtkTreePath *path = gtk_tree_model_get_path(t_model, &t_iter);
+			gtk_tree_view_row_activated(GTK_TREE_VIEW(tv), path, NULL);
+			gtk_tree_path_free(path);
+			activated_c2 = TRUE;
+			break;
+		}
+		valid = gtk_tree_model_iter_next(t_model, &t_iter);
+	}
+	g_assert_true(activated_c2);
+	while (gtk_events_pending()) gtk_main_iteration();
+
+	/* Verify provider and model restored to Claude / claude-3-7-sonnet-20250219 */
+	g_assert_cmpstr(*ai_provider_ptr, ==, "Claude");
+	g_assert_cmpstr(chat_panel_get_active_model_fn(), ==, "claude-3-7-sonnet-20250219");
+
+	/* Click 'N' ("New conversation") button */
+	gtk_button_clicked(GTK_BUTTON(n_btn));
+	while (gtk_events_pending()) gtk_main_iteration();
+
+	/* Provider and model must revert to the default configured ("OpenAI" / "gpt-4o") */
+	g_assert_cmpstr(*ai_provider_ptr, ==, "OpenAI");
+	g_assert_cmpstr(chat_panel_get_active_model_fn(), ==, "gpt-4o");
+
+	/* Reload c_mem2 (Claude) again from tree view */
+	valid = gtk_tree_model_get_iter_first(t_model, &t_iter);
+	activated_c2 = FALSE;
+	while (valid)
+	{
+		gint64 row_conv_id = 0;
+		gtk_tree_model_get(t_model, &t_iter, 0, &row_conv_id, -1);
+		if (row_conv_id == c_mem2)
+		{
+			GtkTreePath *path = gtk_tree_model_get_path(t_model, &t_iter);
+			gtk_tree_view_row_activated(GTK_TREE_VIEW(tv), path, NULL);
+			gtk_tree_path_free(path);
+			activated_c2 = TRUE;
+			break;
+		}
+		valid = gtk_tree_model_iter_next(t_model, &t_iter);
+	}
+	g_assert_true(activated_c2);
+	while (gtk_events_pending()) gtk_main_iteration();
+
+	/* Verify provider and model restored back to Claude! */
+	g_assert_cmpstr(*ai_provider_ptr, ==, "Claude");
+	g_assert_cmpstr(chat_panel_get_active_model_fn(), ==, "claude-3-7-sonnet-20250219");
+	g_print("   PASS: Per-conversation AI provider & model retention, restoration and default reset verified\n\n");
 
 	chat_panel_cleanup_fn();
 	db_cleanup_fn();

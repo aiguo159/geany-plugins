@@ -27,6 +27,8 @@ ai_sidekick_la_SOURCES = \
 	ai_sidekick_export.h \
 	ai_sidekick_db.c \
 	ai_sidekick_db.h \
+	ai_sidekick_attachment.c \
+	ai_sidekick_attachment.h \
 	ai_sidekick_history.c \
 	ai_sidekick_history.h \
 	../../markdown/src/table_processor.c \

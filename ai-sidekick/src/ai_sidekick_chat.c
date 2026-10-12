@@ -33,6 +33,7 @@
 #include "ai_sidekick_export.h"
 #include "ai_sidekick_db.h"
 #include "ai_sidekick_history.h"
+#include "ai_sidekick_attachment.h"
 #include <string.h>
 
 static GtkWidget *ai_chat_panel = NULL;
@@ -55,6 +56,13 @@ static GtkWidget *chat_char_count_label = NULL;
 static gboolean insert_text_in_progress = FALSE;
 static gchar *active_req_model = NULL;
 static gint active_req_model_id = 0;
+
+static GHashTable *chat_selected_attachment_ids = NULL;
+static GtkWidget *chat_btn_add_file = NULL;
+static GtkWidget *chat_btn_attachments = NULL;
+static GtkWidget *attachments_panel = NULL;
+static GtkWidget *attachments_dialog_list_box = NULL;
+extern SoupSession *soup_session;
 
 static void chat_panel_apply_pin_mode(AIHistoryPinMode mode);
 static void on_history_conversation_selected(gint64 conversation_id, gpointer user_data);
@@ -98,6 +106,13 @@ static void update_chat_model_button(void);
 static void update_chat_input_height(GtkTextBuffer *buffer, gpointer user_data);
 static void update_chat_input_char_count(GtkTextBuffer *buffer);
 static void on_chat_model_button_clicked(GtkButton *btn, gpointer user_data);
+static GtkWidget *create_icon_button(const gchar *icon_name, const gchar *fallback_text, const gchar *tooltip);
+static void update_chat_attachments_tooltip(void);
+static void refresh_attachments_dialog_if_open(void);
+static void on_add_file_clicked(GtkButton *button, gpointer user_data);
+static void on_attachments_clicked(GtkButton *button, gpointer user_data);
+static GtkWidget *create_attachments_panel(void);
+static void chat_panel_restore_default_provider_and_model(void);
 
 GtkWidget *chat_panel_get_widget(void)
 {
@@ -690,6 +705,808 @@ static void dispatch_ai_request(guint64 req_id, gint64 conv_id, gint64 db_msg_id
 		db_free_message_list(all_msgs);
 }
 
+static void ensure_chat_selected_attachments(void)
+{
+	if (!chat_selected_attachment_ids)
+		chat_selected_attachment_ids = g_hash_table_new(g_direct_hash, g_direct_equal);
+}
+
+static void update_chat_attachments_tooltip(void)
+{
+	if (!chat_btn_attachments)
+		return;
+
+	guint count = chat_selected_attachment_ids ? g_hash_table_size(chat_selected_attachment_ids) : 0;
+	if (count > 0)
+	{
+		gchar *tip = g_strdup_printf(_("Attachments (%u selected)"), count);
+		gtk_widget_set_tooltip_text(chat_btn_attachments, tip);
+		g_free(tip);
+	}
+	else
+	{
+		gtk_widget_set_tooltip_text(chat_btn_attachments, _("Attachments (0 selected)"));
+	}
+}
+
+static void on_att_checkbox_toggled(GtkToggleButton *tb, gpointer user_data)
+{
+	gint64 att_id = (gint64)(gintptr)user_data;
+	ensure_chat_selected_attachments();
+	if (gtk_toggle_button_get_active(tb))
+		g_hash_table_add(chat_selected_attachment_ids, GINT_TO_POINTER((gint)att_id));
+	else
+		g_hash_table_remove(chat_selected_attachment_ids, GINT_TO_POINTER((gint)att_id));
+	update_chat_attachments_tooltip();
+}
+
+static void on_att_open_clicked(GtkButton *btn, gpointer user_data)
+{
+	(void)btn;
+	gint64 att_id = (gint64)(gintptr)user_data;
+	AIAttachmentInfo *att = db_attachment_get(att_id);
+	if (!att)
+		return;
+
+	GError *err = NULL;
+	if (!ai_sidekick_attachment_open_file(att, &err))
+	{
+		GtkWidget *toplevel = ai_chat_panel ? gtk_widget_get_toplevel(ai_chat_panel) : NULL;
+		GtkWindow *parent = GTK_IS_WINDOW(toplevel) ? GTK_WINDOW(toplevel) : NULL;
+		GtkWidget *err_dialog = gtk_message_dialog_new(parent,
+		                                               GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+		                                               GTK_MESSAGE_ERROR,
+		                                               GTK_BUTTONS_CLOSE,
+		                                               _("Failed to open file '%s':\n%s"),
+		                                               att->original_filename ? att->original_filename : "",
+		                                               err ? err->message : _("Unknown error"));
+		gtk_dialog_run(GTK_DIALOG(err_dialog));
+		gtk_widget_destroy(err_dialog);
+		g_clear_error(&err);
+	}
+	db_free_attachment_info(att);
+}
+
+static void on_att_remove_clicked(GtkButton *btn, gpointer user_data)
+{
+	(void)btn;
+	gint64 att_id = (gint64)(gintptr)user_data;
+	GError *err = NULL;
+	if (ai_sidekick_attachment_delete(att_id, &err))
+	{
+		if (chat_selected_attachment_ids)
+			g_hash_table_remove(chat_selected_attachment_ids, GINT_TO_POINTER((gint)att_id));
+		update_chat_attachments_tooltip();
+		refresh_attachments_dialog_if_open();
+	}
+	else
+	{
+		GtkWidget *toplevel = ai_chat_panel ? gtk_widget_get_toplevel(ai_chat_panel) : NULL;
+		GtkWindow *parent = GTK_IS_WINDOW(toplevel) ? GTK_WINDOW(toplevel) : NULL;
+		GtkWidget *err_dialog = gtk_message_dialog_new(parent,
+		                                               GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+		                                               GTK_MESSAGE_WARNING,
+		                                               GTK_BUTTONS_CLOSE,
+		                                               _("Could not remove attachment:\n%s"),
+		                                               err ? err->message : _("File cannot be removed"));
+		gtk_dialog_run(GTK_DIALOG(err_dialog));
+		gtk_widget_destroy(err_dialog);
+		g_clear_error(&err);
+	}
+}
+
+static gchar *format_file_size(gint64 bytes)
+{
+	if (bytes < 1024)
+		return g_strdup_printf("%lld B", (long long)bytes);
+	else if (bytes < 1024 * 1024)
+		return g_strdup_printf("%.1f KB", (double)bytes / 1024.0);
+	else
+		return g_strdup_printf("%.1f MB", (double)bytes / (1024.0 * 1024.0));
+}
+
+static void populate_attachments_list_box(GtkWidget *list_box)
+{
+	if (!list_box)
+		return;
+
+	/* Clear existing rows */
+	GList *children = gtk_container_get_children(GTK_CONTAINER(list_box));
+	for (GList *iter = children; iter != NULL; iter = iter->next)
+		gtk_widget_destroy(GTK_WIDGET(iter->data));
+	g_list_free(children);
+
+	if (active_conversation_id <= 0)
+	{
+		GtkWidget *empty_row = gtk_list_box_row_new();
+		gtk_list_box_row_set_selectable(GTK_LIST_BOX_ROW(empty_row), FALSE);
+		GtkWidget *lbl = gtk_label_new(_("No active conversation.\nClick '+' to add files or send a message to start."));
+		gtk_label_set_justify(GTK_LABEL(lbl), GTK_JUSTIFY_CENTER);
+		gtk_widget_set_margin_top(lbl, 30);
+		gtk_widget_set_margin_bottom(lbl, 30);
+		gtk_container_add(GTK_CONTAINER(empty_row), lbl);
+		gtk_container_add(GTK_CONTAINER(list_box), empty_row);
+		gtk_widget_show_all(empty_row);
+		return;
+	}
+
+	GList *atts = db_attachment_list_by_conversation(active_conversation_id);
+	if (!atts)
+	{
+		GtkWidget *empty_row = gtk_list_box_row_new();
+		gtk_list_box_row_set_selectable(GTK_LIST_BOX_ROW(empty_row), FALSE);
+		GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+		gtk_widget_set_margin_top(box, 30);
+		gtk_widget_set_margin_bottom(box, 30);
+
+		GtkWidget *icon = gtk_image_new_from_icon_name("folder-open-symbolic", GTK_ICON_SIZE_DIALOG);
+		gtk_box_pack_start(GTK_BOX(box), icon, FALSE, FALSE, 0);
+
+		GtkWidget *lbl = gtk_label_new(_("No attachments in this conversation.\nClick '+' to add local files or download from URLs."));
+		gtk_label_set_justify(GTK_LABEL(lbl), GTK_JUSTIFY_CENTER);
+		gtk_box_pack_start(GTK_BOX(box), lbl, FALSE, FALSE, 0);
+
+		gtk_container_add(GTK_CONTAINER(empty_row), box);
+		gtk_container_add(GTK_CONTAINER(list_box), empty_row);
+		gtk_widget_show_all(empty_row);
+		return;
+	}
+
+	ensure_chat_selected_attachments();
+
+	for (GList *iter = atts; iter != NULL; iter = iter->next)
+	{
+		AIAttachmentInfo *att = (AIAttachmentInfo *)iter->data;
+		GtkWidget *row = gtk_list_box_row_new();
+		gtk_list_box_row_set_selectable(GTK_LIST_BOX_ROW(row), FALSE);
+
+		GtkWidget *hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+		gtk_widget_set_margin_start(hbox, 8);
+		gtk_widget_set_margin_end(hbox, 8);
+		gtk_widget_set_margin_top(hbox, 6);
+		gtk_widget_set_margin_bottom(hbox, 6);
+
+		/* 1. Checkbox for selection in next message */
+		GtkWidget *chk = gtk_check_button_new();
+		gboolean is_sel = g_hash_table_contains(chat_selected_attachment_ids, GINT_TO_POINTER((gint)att->id));
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(chk), is_sel);
+		gtk_widget_set_tooltip_text(chk, _("Include in next message"));
+		g_signal_connect(chk, "toggled", G_CALLBACK(on_att_checkbox_toggled), GINT_TO_POINTER((gint)att->id));
+		gtk_box_pack_start(GTK_BOX(hbox), chk, FALSE, FALSE, 0);
+
+		/* 2. File icon */
+		GtkWidget *icon = gtk_image_new_from_icon_name("text-x-generic", GTK_ICON_SIZE_BUTTON);
+		gtk_box_pack_start(GTK_BOX(hbox), icon, FALSE, FALSE, 0);
+
+		/* 3. Filename and metadata vbox */
+		GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+		GtkWidget *name_lbl = gtk_label_new(NULL);
+		gchar *name_markup = g_strdup_printf("<b>%s</b>", att->original_filename ? att->original_filename : "unnamed");
+		gtk_label_set_markup(GTK_LABEL(name_lbl), name_markup);
+		g_free(name_markup);
+		gtk_label_set_xalign(GTK_LABEL(name_lbl), 0.0);
+		gtk_label_set_ellipsize(GTK_LABEL(name_lbl), PANGO_ELLIPSIZE_MIDDLE);
+		gtk_box_pack_start(GTK_BOX(vbox), name_lbl, FALSE, FALSE, 0);
+
+		gchar *sz_str = format_file_size(att->file_size);
+		gchar *meta_markup = g_strdup_printf("<span size=\"small\" color=\"#7f849c\">%s • %s • %s</span>",
+		                                     sz_str,
+		                                     att->mime_type ? att->mime_type : "application/octet-stream",
+		                                     att->source_type ? att->source_type : "local");
+		g_free(sz_str);
+		GtkWidget *meta_lbl = gtk_label_new(NULL);
+		gtk_label_set_markup(GTK_LABEL(meta_lbl), meta_markup);
+		g_free(meta_markup);
+		gtk_label_set_xalign(GTK_LABEL(meta_lbl), 0.0);
+		gtk_box_pack_start(GTK_BOX(vbox), meta_lbl, FALSE, FALSE, 0);
+
+		gtk_box_pack_start(GTK_BOX(hbox), vbox, TRUE, TRUE, 0);
+
+		/* 4. Status Badge */
+		GtkWidget *status_badge = gtk_label_new(NULL);
+		if (att->message_id > 0)
+			gtk_label_set_markup(GTK_LABEL(status_badge), "<span size=\"small\" weight=\"bold\" color=\"#89b4fa\">[Used]</span>");
+		else
+			gtk_label_set_markup(GTK_LABEL(status_badge), "<span size=\"small\" weight=\"bold\" color=\"#a6e3a1\">[Pending]</span>");
+		gtk_box_pack_start(GTK_BOX(hbox), status_badge, FALSE, FALSE, 4);
+
+		/* 5. Open button (Requirement 6) */
+		GtkWidget *btn_open = create_icon_button("document-open-symbolic", "O", _("Open read-only copy"));
+		g_signal_connect(btn_open, "clicked", G_CALLBACK(on_att_open_clicked), GINT_TO_POINTER((gint)att->id));
+		gtk_box_pack_start(GTK_BOX(hbox), btn_open, FALSE, FALSE, 0);
+
+		/* 6. Remove button (Requirement 5) */
+		GtkWidget *btn_remove = create_icon_button("edit-delete-symbolic", "X", _("Remove attachment"));
+		if (att->message_id > 0)
+		{
+			gtk_widget_set_sensitive(btn_remove, FALSE);
+			gtk_widget_set_tooltip_text(btn_remove, _("Already used in conversation; cannot be removed"));
+		}
+		else
+		{
+			gtk_widget_set_sensitive(btn_remove, TRUE);
+			gtk_widget_set_tooltip_text(btn_remove, _("Remove this pending attachment"));
+			g_signal_connect(btn_remove, "clicked", G_CALLBACK(on_att_remove_clicked), GINT_TO_POINTER((gint)att->id));
+		}
+		gtk_box_pack_start(GTK_BOX(hbox), btn_remove, FALSE, FALSE, 0);
+
+		gtk_container_add(GTK_CONTAINER(row), hbox);
+		gtk_container_add(GTK_CONTAINER(list_box), row);
+	}
+	db_free_attachment_list(atts);
+	gtk_widget_show_all(list_box);
+}
+
+static void refresh_attachments_dialog_if_open(void)
+{
+	if (attachments_dialog_list_box)
+		populate_attachments_list_box(attachments_dialog_list_box);
+}
+
+/* -------------------------------------------------------------------------- */
+/* In-Panel Attachments Viewer (Resizable Panel above 'A' button)             */
+/* -------------------------------------------------------------------------- */
+
+typedef enum {
+	ATT_RESIZE_NONE = 0,
+	ATT_RESIZE_TOP,
+	ATT_RESIZE_RIGHT,
+	ATT_RESIZE_TOP_RIGHT
+} AttResizeType;
+
+static AttResizeType att_resizing = ATT_RESIZE_NONE;
+static gint att_resize_start_x = 0;
+static gint att_resize_start_y = 0;
+static gint att_resize_start_w = 420;
+static gint att_resize_start_h = 220;
+static gint att_panel_width = 420;
+static gint att_panel_height = 220;
+
+static void on_att_top_handle_realize(GtkWidget *widget, gpointer user_data)
+{
+	(void)user_data;
+	GdkWindow *win = gtk_widget_get_window(widget);
+	if (win)
+	{
+		GdkCursor *cursor = gdk_cursor_new_from_name(gdk_window_get_display(win), "ns-resize");
+		gdk_window_set_cursor(win, cursor);
+		if (cursor)
+			g_object_unref(cursor);
+	}
+}
+
+static gboolean on_att_top_handle_button_press(GtkWidget *widget, GdkEventButton *event, gpointer user_data)
+{
+	(void)user_data;
+	if (event->button == GDK_BUTTON_PRIMARY)
+	{
+		att_resizing = ATT_RESIZE_TOP;
+		att_resize_start_y = (gint)event->y_root;
+		att_resize_start_h = att_panel_height;
+		gtk_grab_add(widget);
+		return TRUE;
+	}
+	return FALSE;
+}
+
+static gboolean on_att_top_handle_button_release(GtkWidget *widget, GdkEventButton *event, gpointer user_data)
+{
+	(void)user_data;
+	(void)event;
+	if (att_resizing != ATT_RESIZE_NONE)
+	{
+		gtk_grab_remove(widget);
+		att_resizing = ATT_RESIZE_NONE;
+		return TRUE;
+	}
+	return FALSE;
+}
+
+static gboolean on_att_top_handle_motion(GtkWidget *widget, GdkEventMotion *event, gpointer user_data)
+{
+	(void)widget;
+	(void)user_data;
+	if (att_resizing == ATT_RESIZE_TOP && attachments_panel)
+	{
+		gint dy = (gint)event->y_root - att_resize_start_y;
+		att_panel_height = CLAMP(att_resize_start_h - dy, 120, 800);
+		gtk_widget_set_size_request(attachments_panel, att_panel_width, att_panel_height);
+		return TRUE;
+	}
+	return FALSE;
+}
+
+static void on_att_right_handle_realize(GtkWidget *widget, gpointer user_data)
+{
+	(void)user_data;
+	GdkWindow *win = gtk_widget_get_window(widget);
+	if (win)
+	{
+		GdkCursor *cursor = gdk_cursor_new_from_name(gdk_window_get_display(win), "ew-resize");
+		gdk_window_set_cursor(win, cursor);
+		if (cursor)
+			g_object_unref(cursor);
+	}
+}
+
+static gboolean on_att_right_handle_button_press(GtkWidget *widget, GdkEventButton *event, gpointer user_data)
+{
+	(void)user_data;
+	if (event->button == GDK_BUTTON_PRIMARY)
+	{
+		if (event->y <= 12)
+			att_resizing = ATT_RESIZE_TOP_RIGHT;
+		else
+			att_resizing = ATT_RESIZE_RIGHT;
+		att_resize_start_x = (gint)event->x_root;
+		att_resize_start_y = (gint)event->y_root;
+		att_resize_start_w = att_panel_width;
+		att_resize_start_h = att_panel_height;
+		gtk_grab_add(widget);
+		return TRUE;
+	}
+	return FALSE;
+}
+
+static gboolean on_att_right_handle_button_release(GtkWidget *widget, GdkEventButton *event, gpointer user_data)
+{
+	(void)user_data;
+	(void)event;
+	if (att_resizing != ATT_RESIZE_NONE)
+	{
+		gtk_grab_remove(widget);
+		att_resizing = ATT_RESIZE_NONE;
+		return TRUE;
+	}
+	return FALSE;
+}
+
+static gboolean on_att_right_handle_motion(GtkWidget *widget, GdkEventMotion *event, gpointer user_data)
+{
+	(void)widget;
+	(void)user_data;
+	if (att_resizing == ATT_RESIZE_RIGHT || att_resizing == ATT_RESIZE_TOP_RIGHT)
+	{
+		if (attachments_panel)
+		{
+			gint dx = (gint)event->x_root - att_resize_start_x;
+			att_panel_width = CLAMP(att_resize_start_w + dx, 260, 1200);
+			if (att_resizing == ATT_RESIZE_TOP_RIGHT)
+			{
+				gint dy = (gint)event->y_root - att_resize_start_y;
+				att_panel_height = CLAMP(att_resize_start_h - dy, 120, 800);
+			}
+			gtk_widget_set_size_request(attachments_panel, att_panel_width, att_panel_height);
+		}
+		return TRUE;
+	}
+	else
+	{
+		GdkWindow *win = gtk_widget_get_window(widget);
+		if (win)
+		{
+			const gchar *cname = (event->y <= 12) ? "nesw-resize" : "ew-resize";
+			GdkCursor *cursor = gdk_cursor_new_from_name(gdk_window_get_display(win), cname);
+			gdk_window_set_cursor(win, cursor);
+			if (cursor)
+				g_object_unref(cursor);
+		}
+	}
+	return FALSE;
+}
+
+static void on_attachments_panel_close_clicked(GtkButton *btn, gpointer user_data)
+{
+	(void)btn;
+	(void)user_data;
+	if (attachments_panel)
+		gtk_widget_hide(attachments_panel);
+}
+
+static void on_attachments_dialog_add_file_clicked(GtkButton *btn, gpointer user_data)
+{
+	(void)btn;
+	(void)user_data;
+	if (chat_btn_add_file)
+		on_add_file_clicked(GTK_BUTTON(chat_btn_add_file), NULL);
+}
+
+static gboolean on_attachments_panel_key_press(GtkWidget *widget, GdkEventKey *event, gpointer user_data)
+{
+	(void)widget;
+	(void)user_data;
+	if (event->keyval == GDK_KEY_Escape)
+	{
+		if (attachments_panel && gtk_widget_get_visible(attachments_panel))
+		{
+			gtk_widget_hide(attachments_panel);
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+static void on_cmd_row_size_allocate(GtkWidget *widget, GtkAllocation *alloc, gpointer user_data)
+{
+	(void)widget;
+	GtkWidget *panel = GTK_WIDGET(user_data);
+	if (panel && alloc)
+	{
+		gint target_margin = alloc->height + 8;
+		if (gtk_widget_get_margin_bottom(panel) != target_margin)
+		{
+			gtk_widget_set_margin_bottom(panel, target_margin);
+		}
+	}
+}
+
+static gboolean is_inside_widget(GtkWidget *widget, GtkWidget *event_widget, GdkEventButton *event)
+{
+	if (!widget || !gtk_widget_get_mapped(widget))
+		return FALSE;
+	if (event_widget == widget || gtk_widget_is_ancestor(event_widget, widget))
+		return TRUE;
+	if (event_widget)
+	{
+		gint dest_x = 0, dest_y = 0;
+		if (gtk_widget_translate_coordinates(event_widget, widget, (gint)event->x, (gint)event->y, &dest_x, &dest_y))
+		{
+			GtkAllocation alloc;
+			gtk_widget_get_allocation(widget, &alloc);
+			if (dest_x >= 0 && dest_x < alloc.width && dest_y >= 0 && dest_y < alloc.height)
+				return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+static void ai_sidekick_gdk_event_handler(GdkEvent *event, gpointer user_data)
+{
+	(void)user_data;
+	if (attachments_panel && gtk_widget_get_visible(attachments_panel))
+	{
+		if (event->type == GDK_KEY_PRESS)
+		{
+			GdkEventKey *kev = (GdkEventKey *)event;
+			if (kev->keyval == GDK_KEY_Escape)
+			{
+				GtkWidget *ew = gtk_get_event_widget(event);
+				GtkWidget *top = ew ? gtk_widget_get_toplevel(ew) : NULL;
+				if (top && GTK_IS_WINDOW(top) && gtk_window_get_modal(GTK_WINDOW(top)))
+				{
+					gtk_main_do_event(event);
+					return;
+				}
+				gtk_widget_hide(attachments_panel);
+				return;
+			}
+		}
+		else if (event->type == GDK_BUTTON_PRESS)
+		{
+			GdkEventButton *bev = (GdkEventButton *)event;
+			GtkWidget *ew = gtk_get_event_widget(event);
+			GtkWidget *top = ew ? gtk_widget_get_toplevel(ew) : NULL;
+
+			/* Don't dismiss if click is inside modal dialogs (e.g. file chooser) or popup menus */
+			if (top && GTK_IS_WINDOW(top) && gtk_window_get_modal(GTK_WINDOW(top)))
+			{
+				gtk_main_do_event(event);
+				return;
+			}
+			if (ew && (GTK_IS_MENU(ew) || GTK_IS_MENU_ITEM(ew) || gtk_widget_get_ancestor(ew, GTK_TYPE_MENU_SHELL)))
+			{
+				gtk_main_do_event(event);
+				return;
+			}
+
+			if (!is_inside_widget(attachments_panel, ew, bev) &&
+			    !is_inside_widget(chat_btn_attachments, ew, bev))
+			{
+				/* Click is outside panel and not on 'A' button -> dismiss floating panel */
+				gtk_widget_hide(attachments_panel);
+			}
+		}
+	}
+	gtk_main_do_event(event);
+}
+
+static GtkWidget *create_attachments_panel(void)
+{
+	/* Outer box (horizontal): contains [vbox_inner] and [handle_right] */
+	GtkWidget *outer_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+	gtk_style_context_add_class(gtk_widget_get_style_context(outer_box), "ai-attachment-panel");
+	gtk_widget_set_halign(outer_box, GTK_ALIGN_START);
+	gtk_widget_set_valign(outer_box, GTK_ALIGN_END);
+	gtk_widget_set_size_request(outer_box, att_panel_width, att_panel_height);
+	g_signal_connect(outer_box, "key-press-event", G_CALLBACK(on_attachments_panel_key_press), NULL);
+
+	/* Inner vbox */
+	GtkWidget *vbox_inner = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+
+	/* 1. Top resize handle */
+	GtkWidget *handle_top = gtk_event_box_new();
+	gtk_widget_set_size_request(handle_top, -1, 5);
+	gtk_style_context_add_class(gtk_widget_get_style_context(handle_top), "ai-attachment-handle-top");
+	gtk_widget_add_events(handle_top, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK);
+	g_signal_connect(handle_top, "realize", G_CALLBACK(on_att_top_handle_realize), NULL);
+	g_signal_connect(handle_top, "button-press-event", G_CALLBACK(on_att_top_handle_button_press), NULL);
+	g_signal_connect(handle_top, "button-release-event", G_CALLBACK(on_att_top_handle_button_release), NULL);
+	g_signal_connect(handle_top, "motion-notify-event", G_CALLBACK(on_att_top_handle_motion), NULL);
+	gtk_box_pack_start(GTK_BOX(vbox_inner), handle_top, FALSE, FALSE, 0);
+
+	/* 2. Header */
+	GtkWidget *header_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+	gtk_style_context_add_class(gtk_widget_get_style_context(header_box), "ai-attachment-header");
+	gtk_widget_set_margin_start(header_box, 6);
+	gtk_widget_set_margin_end(header_box, 6);
+	gtk_widget_set_margin_top(header_box, 2);
+	gtk_widget_set_margin_bottom(header_box, 2);
+
+	GtkWidget *icon = gtk_image_new_from_icon_name("mail-attachment-symbolic", GTK_ICON_SIZE_BUTTON);
+	gtk_box_pack_start(GTK_BOX(header_box), icon, FALSE, FALSE, 0);
+
+	GtkWidget *title_lbl = gtk_label_new(NULL);
+	gtk_label_set_markup(GTK_LABEL(title_lbl), _("<b>Attachment(s)</b>"));
+	gtk_box_pack_start(GTK_BOX(header_box), title_lbl, FALSE, FALSE, 0);
+
+	GtkWidget *info_lbl = gtk_label_new(_(" • Select files for next message"));
+	gtk_style_context_add_class(gtk_widget_get_style_context(info_lbl), "dim-label");
+	gtk_box_pack_start(GTK_BOX(header_box), info_lbl, FALSE, FALSE, 0);
+
+	GtkWidget *spacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+	gtk_box_pack_start(GTK_BOX(header_box), spacer, TRUE, TRUE, 0);
+
+	GtkWidget *btn_add = gtk_button_new_with_mnemonic(_("_Add File..."));
+	g_signal_connect(btn_add, "clicked", G_CALLBACK(on_attachments_dialog_add_file_clicked), NULL);
+	gtk_box_pack_start(GTK_BOX(header_box), btn_add, FALSE, FALSE, 2);
+
+	GtkWidget *btn_close = create_icon_button("window-close-symbolic", "X", _("Close attachments panel"));
+	g_signal_connect(btn_close, "clicked", G_CALLBACK(on_attachments_panel_close_clicked), NULL);
+	gtk_box_pack_start(GTK_BOX(header_box), btn_close, FALSE, FALSE, 0);
+
+	gtk_box_pack_start(GTK_BOX(vbox_inner), header_box, FALSE, FALSE, 0);
+
+	/* 3. Scrolled list box */
+	GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
+	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+	gtk_scrolled_window_set_shadow_type(GTK_SCROLLED_WINDOW(scroll), GTK_SHADOW_NONE);
+
+	attachments_dialog_list_box = gtk_list_box_new();
+	gtk_list_box_set_selection_mode(GTK_LIST_BOX(attachments_dialog_list_box), GTK_SELECTION_NONE);
+	gtk_container_add(GTK_CONTAINER(scroll), attachments_dialog_list_box);
+	gtk_box_pack_start(GTK_BOX(vbox_inner), scroll, TRUE, TRUE, 0);
+
+	gtk_box_pack_start(GTK_BOX(outer_box), vbox_inner, TRUE, TRUE, 0);
+
+	/* 4. Right resize handle */
+	GtkWidget *handle_right = gtk_event_box_new();
+	gtk_widget_set_size_request(handle_right, 5, -1);
+	gtk_style_context_add_class(gtk_widget_get_style_context(handle_right), "ai-attachment-handle-right");
+	gtk_widget_add_events(handle_right, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK);
+	g_signal_connect(handle_right, "realize", G_CALLBACK(on_att_right_handle_realize), NULL);
+	g_signal_connect(handle_right, "button-press-event", G_CALLBACK(on_att_right_handle_button_press), NULL);
+	g_signal_connect(handle_right, "button-release-event", G_CALLBACK(on_att_right_handle_button_release), NULL);
+	g_signal_connect(handle_right, "motion-notify-event", G_CALLBACK(on_att_right_handle_motion), NULL);
+	gtk_box_pack_start(GTK_BOX(outer_box), handle_right, FALSE, FALSE, 0);
+
+	/* Show all internal child widgets first so their visibility flag is TRUE */
+	gtk_widget_show_all(outer_box);
+	gtk_widget_set_no_show_all(outer_box, TRUE);
+	gtk_widget_hide(outer_box);
+
+	return outer_box;
+}
+
+static void on_attachments_clicked(GtkButton *button, gpointer user_data)
+{
+	(void)button;
+	(void)user_data;
+
+	if (!attachments_panel)
+		return;
+
+	if (gtk_widget_get_visible(attachments_panel))
+	{
+		gtk_widget_hide(attachments_panel);
+	}
+	else
+	{
+		if (attachments_dialog_list_box)
+			populate_attachments_list_box(attachments_dialog_list_box);
+		gtk_widget_show(attachments_panel);
+	}
+}
+
+static void on_add_local_file_activated(GtkMenuItem *item, gpointer user_data)
+{
+	(void)item;
+	(void)user_data;
+	ensure_chat_selected_attachments();
+
+	if (active_conversation_id <= 0)
+	{
+		active_conversation_id = db_conversation_create("New Conversation");
+		active_session_id = active_conversation_id;
+		db_set_active_conversation_id(active_conversation_id);
+		if (history_panel)
+		{
+			ai_sidekick_history_panel_set_active_conversation(history_panel, active_conversation_id);
+			ai_sidekick_history_panel_refresh(history_panel);
+		}
+	}
+
+	GtkWidget *toplevel = ai_chat_panel ? gtk_widget_get_toplevel(ai_chat_panel) : NULL;
+	GtkWindow *parent = GTK_IS_WINDOW(toplevel) ? GTK_WINDOW(toplevel) : NULL;
+
+	GtkWidget *dialog = gtk_file_chooser_dialog_new(_("Select File to Attach"),
+	                                                parent,
+	                                                GTK_FILE_CHOOSER_ACTION_OPEN,
+	                                                _("_Cancel"), GTK_RESPONSE_CANCEL,
+	                                                _("_Open"), GTK_RESPONSE_ACCEPT,
+	                                                NULL);
+	gtk_file_chooser_set_select_multiple(GTK_FILE_CHOOSER(dialog), TRUE);
+
+	if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT)
+	{
+		GSList *files = gtk_file_chooser_get_filenames(GTK_FILE_CHOOSER(dialog));
+		for (GSList *iter = files; iter != NULL; iter = iter->next)
+		{
+			const gchar *filepath = (const gchar *)iter->data;
+			GError *err = NULL;
+			AIAttachmentInfo *att = ai_sidekick_attachment_store_local_file(active_conversation_id, filepath, &err);
+			if (att)
+			{
+				g_hash_table_add(chat_selected_attachment_ids, GINT_TO_POINTER((gint)att->id));
+				db_free_attachment_info(att);
+			}
+			else if (err)
+			{
+				GtkWidget *err_dialog = gtk_message_dialog_new(parent,
+				                                               GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+				                                               GTK_MESSAGE_ERROR,
+				                                               GTK_BUTTONS_CLOSE,
+				                                               _("Failed to attach file '%s':\n%s"),
+				                                               filepath, err->message);
+				gtk_dialog_run(GTK_DIALOG(err_dialog));
+				gtk_widget_destroy(err_dialog);
+				g_clear_error(&err);
+			}
+		}
+		g_slist_free_full(files, g_free);
+		update_chat_attachments_tooltip();
+		if (attachments_panel)
+		{
+			populate_attachments_list_box(attachments_dialog_list_box);
+			gtk_widget_show(attachments_panel);
+		}
+	}
+	gtk_widget_destroy(dialog);
+}
+
+static void on_add_url_activated(GtkMenuItem *item, gpointer user_data)
+{
+	(void)item;
+	(void)user_data;
+	ensure_chat_selected_attachments();
+
+	if (active_conversation_id <= 0)
+	{
+		active_conversation_id = db_conversation_create("New Conversation");
+		active_session_id = active_conversation_id;
+		db_set_active_conversation_id(active_conversation_id);
+		if (history_panel)
+		{
+			ai_sidekick_history_panel_set_active_conversation(history_panel, active_conversation_id);
+			ai_sidekick_history_panel_refresh(history_panel);
+		}
+	}
+
+	GtkWidget *toplevel = ai_chat_panel ? gtk_widget_get_toplevel(ai_chat_panel) : NULL;
+	GtkWindow *parent = GTK_IS_WINDOW(toplevel) ? GTK_WINDOW(toplevel) : NULL;
+
+	GtkWidget *dialog = gtk_dialog_new_with_buttons(_("Add File from URL"),
+	                                                parent,
+	                                                GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+	                                                _("_Cancel"), GTK_RESPONSE_CANCEL,
+	                                                _("_Download"), GTK_RESPONSE_ACCEPT,
+	                                                NULL);
+	gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT);
+	gtk_window_set_default_size(GTK_WINDOW(dialog), 420, -1);
+
+	GtkWidget *content_area = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
+	GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+	gtk_widget_set_margin_start(vbox, 12);
+	gtk_widget_set_margin_end(vbox, 12);
+	gtk_widget_set_margin_top(vbox, 12);
+	gtk_widget_set_margin_bottom(vbox, 12);
+
+	GtkWidget *lbl = gtk_label_new(_("Enter file URL (HTTP or HTTPS):"));
+	gtk_widget_set_halign(lbl, GTK_ALIGN_START);
+	gtk_box_pack_start(GTK_BOX(vbox), lbl, FALSE, FALSE, 0);
+
+	GtkWidget *entry = gtk_entry_new();
+	gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "https://example.com/data.txt");
+	gtk_entry_set_activates_default(GTK_ENTRY(entry), TRUE);
+	gtk_box_pack_start(GTK_BOX(vbox), entry, FALSE, FALSE, 0);
+
+	gtk_container_add(GTK_CONTAINER(content_area), vbox);
+	gtk_widget_show_all(vbox);
+
+	if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT)
+	{
+		const gchar *url_text = gtk_entry_get_text(GTK_ENTRY(entry));
+		if (url_text && *url_text)
+		{
+			GError *err = NULL;
+			AIAttachmentInfo *att = ai_sidekick_attachment_store_url_sync(active_conversation_id, url_text, soup_session, &err);
+			if (att)
+			{
+				g_hash_table_add(chat_selected_attachment_ids, GINT_TO_POINTER((gint)att->id));
+				db_free_attachment_info(att);
+				update_chat_attachments_tooltip();
+				if (attachments_panel)
+				{
+					populate_attachments_list_box(attachments_dialog_list_box);
+					gtk_widget_show(attachments_panel);
+				}
+			}
+			else
+			{
+				GtkWidget *err_dialog = gtk_message_dialog_new(parent,
+				                                               GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+				                                               GTK_MESSAGE_ERROR,
+				                                               GTK_BUTTONS_CLOSE,
+				                                               _("Failed to download file from URL:\n%s\n\nError: %s"),
+				                                               url_text, err ? err->message : _("Unknown error"));
+				gtk_dialog_run(GTK_DIALOG(err_dialog));
+				gtk_widget_destroy(err_dialog);
+				g_clear_error(&err);
+			}
+		}
+	}
+	gtk_widget_destroy(dialog);
+}
+
+static void on_add_file_clicked(GtkButton *button, gpointer user_data)
+{
+	(void)user_data;
+	GtkWidget *menu = gtk_menu_new();
+
+	/* 1. Local file */
+	GtkWidget *item_local = gtk_menu_item_new_with_label(_("Local file..."));
+	g_signal_connect(item_local, "activate", G_CALLBACK(on_add_local_file_activated), NULL);
+	gtk_menu_shell_append(GTK_MENU_SHELL(menu), item_local);
+
+	/* 2. From URL */
+	GtkWidget *item_url = gtk_menu_item_new_with_label(_("From URL..."));
+	g_signal_connect(item_url, "activate", G_CALLBACK(on_add_url_activated), NULL);
+	gtk_menu_shell_append(GTK_MENU_SHELL(menu), item_url);
+
+	/* Separator */
+	GtkWidget *sep = gtk_separator_menu_item_new();
+	gtk_menu_shell_append(GTK_MENU_SHELL(menu), sep);
+
+	/* 3. Cloud Provider Placeholders */
+	GtkWidget *item_gdrive = gtk_menu_item_new_with_label(_("Google Drive (coming soon)"));
+	gtk_widget_set_sensitive(item_gdrive, FALSE);
+	gtk_menu_shell_append(GTK_MENU_SHELL(menu), item_gdrive);
+
+	GtkWidget *item_onedrive = gtk_menu_item_new_with_label(_("OneDrive (coming soon)"));
+	gtk_widget_set_sensitive(item_onedrive, FALSE);
+	gtk_menu_shell_append(GTK_MENU_SHELL(menu), item_onedrive);
+
+	GtkWidget *item_dropbox = gtk_menu_item_new_with_label(_("Dropbox (coming soon)"));
+	gtk_widget_set_sensitive(item_dropbox, FALSE);
+	gtk_menu_shell_append(GTK_MENU_SHELL(menu), item_dropbox);
+
+	gtk_widget_show_all(menu);
+	g_object_set(menu, "anchor-hints",
+	             (GDK_ANCHOR_FLIP_X | GDK_ANCHOR_SLIDE_X | GDK_ANCHOR_SLIDE_Y | GDK_ANCHOR_RESIZE_Y),
+	             NULL);
+	gtk_menu_popup_at_widget(GTK_MENU(menu), GTK_WIDGET(button),
+	                         GDK_GRAVITY_NORTH_WEST, GDK_GRAVITY_SOUTH_WEST, NULL);
+}
+
 void chat_panel_send_message(const gchar *message)
 {
 	if (!message || !*message)
@@ -717,10 +1534,59 @@ void chat_panel_send_message(const gchar *message)
 		active_session_id = active_conversation_id;
 		db_set_active_conversation_id(active_conversation_id);
 	}
+	if (active_conversation_id > 0 && req_model_id > 0)
+	{
+		db_conversation_set_last_model_id(active_conversation_id, req_model_id);
+	}
+
+	/* Collect selected attachments */
+	GList *selected_ids = NULL;
+	if (chat_selected_attachment_ids && g_hash_table_size(chat_selected_attachment_ids) > 0)
+	{
+		selected_ids = g_hash_table_get_keys(chat_selected_attachment_ids);
+	}
+
+	gchar *prompt_with_attachments = NULL;
+	gchar *attach_list_json = NULL;
+
+	if (selected_ids)
+	{
+		gchar *formatted_att = ai_sidekick_attachment_format_for_prompt(selected_ids);
+		if (formatted_att)
+		{
+			prompt_with_attachments = g_strdup_printf("%s%s", norm_message, formatted_att);
+			g_free(formatted_att);
+		}
+
+		GString *json_builder = g_string_new("[");
+		gboolean first = TRUE;
+		for (GList *iter = selected_ids; iter != NULL; iter = iter->next)
+		{
+			gint64 att_id = (gint64)(gintptr)iter->data;
+			if (!first)
+				g_string_append(json_builder, ", ");
+			g_string_append_printf(json_builder, "%lld", (long long)att_id);
+			first = FALSE;
+		}
+		g_string_append_c(json_builder, ']');
+		attach_list_json = g_string_free(json_builder, FALSE);
+	}
+
+	const gchar *message_to_send = prompt_with_attachments ? prompt_with_attachments : norm_message;
 
 	if (!is_ai_busy && (!request_queue || g_queue_is_empty(request_queue)))
 	{
 		gint64 db_id = db_message_add_user_request(active_conversation_id, norm_message, req_model_id, AI_MESSAGE_STATUS_SENT);
+		if (attach_list_json)
+		{
+			db_message_set_attach_list(db_id, attach_list_json);
+			for (GList *iter = selected_ids; iter != NULL; iter = iter->next)
+			{
+				gint64 att_id = (gint64)(gintptr)iter->data;
+				db_attachment_commit_to_message(att_id, db_id);
+			}
+		}
+
 		guint64 req_id = (guint64)db_id;
 		gchar user_id[32], ai_id[32];
 		g_snprintf(user_id, sizeof(user_id), "u_%" G_GUINT64_FORMAT, req_id);
@@ -729,11 +1595,21 @@ void chat_panel_send_message(const gchar *message)
 		if (current_viewer && current_viewer->append_user_message)
 			current_viewer->append_user_message(user_id, norm_message, FALSE, timestamp);
 
-		dispatch_ai_request(req_id, active_conversation_id, db_id, norm_message, timestamp, model_to_use, req_model_id);
+		dispatch_ai_request(req_id, active_conversation_id, db_id, message_to_send, timestamp, model_to_use, req_model_id);
 	}
 	else
 	{
 		gint64 db_id = db_message_add_user_request(active_conversation_id, norm_message, req_model_id, AI_MESSAGE_STATUS_QUEUED);
+		if (attach_list_json)
+		{
+			db_message_set_attach_list(db_id, attach_list_json);
+			for (GList *iter = selected_ids; iter != NULL; iter = iter->next)
+			{
+				gint64 att_id = (gint64)(gintptr)iter->data;
+				db_attachment_commit_to_message(att_id, db_id);
+			}
+		}
+
 		guint64 req_id = (guint64)db_id;
 		gchar user_id[32], ai_id[32];
 		g_snprintf(user_id, sizeof(user_id), "u_%" G_GUINT64_FORMAT, req_id);
@@ -748,7 +1624,7 @@ void chat_panel_send_message(const gchar *message)
 		req->db_msg_id = db_id;
 		req->user_id = g_strdup(user_id);
 		req->ai_id = g_strdup(ai_id);
-		req->message = g_strdup(norm_message);
+		req->message = g_strdup(message_to_send);
 		req->timestamp = g_strdup(timestamp);
 		req->model = g_strdup(model_to_use);
 		req->model_id = req_model_id;
@@ -758,6 +1634,19 @@ void chat_panel_send_message(const gchar *message)
 		if (current_viewer && current_viewer->append_user_message)
 			current_viewer->append_user_message(user_id, norm_message, TRUE, timestamp);
 	}
+
+	/* Reset active attachment selection for next message */
+	if (chat_selected_attachment_ids)
+	{
+		g_hash_table_remove_all(chat_selected_attachment_ids);
+		update_chat_attachments_tooltip();
+	}
+	if (attachments_panel)
+		gtk_widget_hide(attachments_panel);
+	if (selected_ids)
+		g_list_free(selected_ids);
+	g_free(prompt_with_attachments);
+	g_free(attach_list_json);
 
 	if (history_panel)
 	{
@@ -1007,6 +1896,15 @@ static gboolean on_chat_input_key_press(GtkWidget *widget, GdkEventKey *event, g
 	(void)widget;
 	(void)user_data;
 
+	if (event->keyval == GDK_KEY_Escape)
+	{
+		if (attachments_panel && gtk_widget_get_visible(attachments_panel))
+		{
+			gtk_widget_hide(attachments_panel);
+			return TRUE;
+		}
+	}
+
 	if (event->keyval == GDK_KEY_Return || event->keyval == GDK_KEY_KP_Enter)
 	{
 		guint state = event->state & (GDK_SHIFT_MASK | GDK_CONTROL_MASK | GDK_MOD1_MASK);
@@ -1061,6 +1959,33 @@ static void on_clear_chat_clicked(GtkButton *btn, gpointer user_data)
 		current_viewer->clear();
 }
 
+static void chat_panel_restore_default_provider_and_model(void)
+{
+	if (default_configured_provider && *default_configured_provider)
+	{
+		if (g_strcmp0(ai_provider, default_configured_provider) != 0)
+		{
+			AIProviderConfig *p = ai_provider_find_by_name(default_configured_provider);
+			if (p)
+			{
+				g_free(ai_provider);
+				ai_provider = g_strdup(p->name);
+				g_free(api_key);
+				api_key = g_strdup(p->api_key ? p->api_key : "");
+				g_free(openai_compatible_host);
+				openai_compatible_host = g_strdup(p->host ? p->host : "");
+			}
+			else
+			{
+				g_free(ai_provider);
+				ai_provider = g_strdup(default_configured_provider);
+			}
+		}
+	}
+	chat_panel_set_active_model(NULL);
+	update_chat_model_button();
+}
+
 static void chat_panel_load_active_conversation(void)
 {
 	if (!current_viewer || active_conversation_id <= 0)
@@ -1070,12 +1995,9 @@ static void chat_panel_load_active_conversation(void)
 		current_viewer->clear();
 
 	GList *messages = db_message_list_by_conversation(active_conversation_id);
-	gint conv_last_model_id = 0;
 	for (GList *iter = messages; iter != NULL; iter = iter->next)
 	{
 		AIMessageInfo *msg = (AIMessageInfo *)iter->data;
-		if (msg->ai_model_id > 0)
-			conv_last_model_id = msg->ai_model_id;
 		gchar id_str[32];
 		g_snprintf(id_str, sizeof(id_str), "msg_%" G_GINT64_FORMAT, msg->id);
 
@@ -1119,27 +2041,50 @@ static void chat_panel_load_active_conversation(void)
 	}
 	db_free_message_list(messages);
 
-	/* Restore active model used in this conversation, or revert to default */
+	/* Restore active model and provider used in this conversation, or revert to default */
+	gint conv_last_model_id = db_conversation_get_last_model_id(active_conversation_id);
 	if (conv_last_model_id > 0)
 	{
 		AIModelInfo *minfo = db_get_model_by_id(conv_last_model_id);
 		if (minfo)
 		{
-			if (g_strcmp0(minfo->provider, ai_provider) == 0)
-				chat_panel_set_active_model(minfo->model_name);
-			else
-				chat_panel_set_active_model(NULL);
+			if (minfo->provider && *minfo->provider && g_strcmp0(minfo->provider, ai_provider) != 0)
+			{
+				AIProviderConfig *p = ai_provider_find_by_name(minfo->provider);
+				if (p)
+				{
+					g_free(ai_provider);
+					ai_provider = g_strdup(p->name);
+					g_free(api_key);
+					api_key = g_strdup(p->api_key ? p->api_key : "");
+					g_free(openai_compatible_host);
+					openai_compatible_host = g_strdup(p->host ? p->host : "");
+				}
+				else
+				{
+					g_free(ai_provider);
+					ai_provider = g_strdup(minfo->provider);
+				}
+			}
+			chat_panel_set_active_model(minfo->model_name);
 			db_free_model_info(minfo);
 		}
 		else
 		{
-			chat_panel_set_active_model(NULL);
+			chat_panel_restore_default_provider_and_model();
 		}
 	}
 	else
 	{
-		chat_panel_set_active_model(NULL);
+		chat_panel_restore_default_provider_and_model();
 	}
+	update_chat_model_button();
+
+	/* Clear pending attachment selections when switching active conversation */
+	if (chat_selected_attachment_ids)
+		g_hash_table_remove_all(chat_selected_attachment_ids);
+	update_chat_attachments_tooltip();
+	refresh_attachments_dialog_if_open();
 
 	/* Ensure next_seq_id is odd for next user request */
 	if ((next_seq_id % 2) == 0)
@@ -1205,8 +2150,8 @@ static void on_new_chat_clicked(GtkButton *btn, gpointer user_data)
 	active_session_id = active_conversation_id;
 	db_set_active_conversation_id(active_conversation_id);
 
-	/* Revert model back to default for new chat */
-	chat_panel_set_active_model(NULL);
+	/* Revert provider and model back to default configured for new chat */
+	chat_panel_restore_default_provider_and_model();
 
 	/* Clear current viewer UI */
 	if (current_viewer && current_viewer->clear)
@@ -1214,6 +2159,13 @@ static void on_new_chat_clicked(GtkButton *btn, gpointer user_data)
 
 	/* Reset next_seq_id to 1 */
 	next_seq_id = 1;
+
+	/* Clear pending attachment selections and hide attachment panel */
+	if (chat_selected_attachment_ids)
+		g_hash_table_remove_all(chat_selected_attachment_ids);
+	update_chat_attachments_tooltip();
+	if (attachments_panel)
+		gtk_widget_hide(attachments_panel);
 
 	if (history_panel)
 	{
@@ -2095,6 +3047,14 @@ static void on_chat_model_selected(GtkMenuItem *item, gpointer user_data)
 	}
 
 	chat_panel_set_active_model(data->model_name);
+
+	/* Save this provider & model as the conversation's last-used model */
+	if (active_conversation_id > 0 && ai_provider && data->model_name)
+	{
+		gint m_id = db_get_or_create_model_id(ai_provider, data->model_name);
+		if (m_id > 0)
+			db_conversation_set_last_model_id(active_conversation_id, m_id);
+	}
 }
 
 static void on_chat_model_button_clicked(GtkButton *btn, gpointer user_data)
@@ -2289,8 +3249,13 @@ GtkWidget *chat_panel_create(void)
 	if (!current_viewer)
 		current_viewer = ai_sidekick_viewer_gtk_get();
 
+	/* Chat overlay: wraps content_vbox (chat display + message input)
+	 * and holds floating attachments_panel on top of them like a pop-out menu */
+	GtkWidget *chat_overlay = gtk_overlay_new();
+	GtkWidget *content_vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+
 	chat_textview = current_viewer->create_widget();
-	gtk_box_pack_start(GTK_BOX(chat_vbox), chat_textview, TRUE, TRUE, 0);
+	gtk_box_pack_start(GTK_BOX(content_vbox), chat_textview, TRUE, TRUE, 0);
 
 	if (reload_last_conversation)
 	{
@@ -2329,15 +3294,17 @@ GtkWidget *chat_panel_create(void)
 	g_signal_connect(btn_new_chat, "clicked", G_CALLBACK(on_new_chat_clicked), NULL);
 	gtk_box_pack_start(GTK_BOX(cmd_row), btn_new_chat, FALSE, FALSE, 0);
 
-	/* F: '+'/'Add file' button (icon only with tooltip; placeholder) */
-	GtkWidget *btn_add_file = create_icon_button("list-add-symbolic", "+", _("Add file"));
-	gtk_widget_set_sensitive(btn_add_file, FALSE);
-	gtk_box_pack_start(GTK_BOX(cmd_row), btn_add_file, FALSE, FALSE, 0);
+	/* F: '+'/'Add file' button (icon only with tooltip) */
+	chat_btn_add_file = create_icon_button("list-add-symbolic", "+", _("Add file"));
+	gtk_widget_set_sensitive(chat_btn_add_file, TRUE);
+	g_signal_connect(chat_btn_add_file, "clicked", G_CALLBACK(on_add_file_clicked), NULL);
+	gtk_box_pack_start(GTK_BOX(cmd_row), chat_btn_add_file, FALSE, FALSE, 0);
 
-	/* A: 'Attachments' button (icon only with tooltip; placeholder) */
-	GtkWidget *btn_attachments = create_icon_button("mail-attachment-symbolic", "@", _("Attachments"));
-	gtk_widget_set_sensitive(btn_attachments, FALSE);
-	gtk_box_pack_start(GTK_BOX(cmd_row), btn_attachments, FALSE, FALSE, 0);
+	/* A: 'Attachments' button (icon only with tooltip) */
+	chat_btn_attachments = create_icon_button("mail-attachment-symbolic", "@", _("Attachments"));
+	gtk_widget_set_sensitive(chat_btn_attachments, TRUE);
+	g_signal_connect(chat_btn_attachments, "clicked", G_CALLBACK(on_attachments_clicked), NULL);
+	gtk_box_pack_start(GTK_BOX(cmd_row), chat_btn_attachments, FALSE, FALSE, 0);
 
 	/* C: character count label */
 	chat_char_count_label = gtk_label_new(NULL);
@@ -2370,11 +3337,63 @@ GtkWidget *chat_panel_create(void)
 
 	gtk_box_pack_start(GTK_BOX(input_vbox), chat_input_scroll, FALSE, FALSE, 0);
 	gtk_box_pack_start(GTK_BOX(input_vbox), cmd_row, FALSE, FALSE, 0);
-	gtk_box_pack_start(GTK_BOX(chat_vbox), input_vbox, FALSE, FALSE, 0);
+	gtk_box_pack_start(GTK_BOX(content_vbox), input_vbox, FALSE, FALSE, 0);
+
+	/* Main child in overlay: content_vbox (chat display + input area) */
+	gtk_container_add(GTK_CONTAINER(chat_overlay), content_vbox);
+
+	/* Attachments panel (floating panel above message input and chat display area) */
+	attachments_panel = create_attachments_panel();
+	gtk_widget_set_no_show_all(attachments_panel, TRUE);
+	gtk_widget_set_halign(attachments_panel, GTK_ALIGN_START);
+	gtk_widget_set_valign(attachments_panel, GTK_ALIGN_END);
+	gtk_widget_set_margin_start(attachments_panel, 4);
+	gtk_widget_set_margin_bottom(attachments_panel, 38);
+	gtk_overlay_add_overlay(GTK_OVERLAY(chat_overlay), attachments_panel);
+
+	/* Keep attachments panel dynamically positioned directly above cmd_row */
+	g_signal_connect(cmd_row, "size-allocate", G_CALLBACK(on_cmd_row_size_allocate), attachments_panel);
+
+	gtk_box_pack_start(GTK_BOX(chat_vbox), chat_overlay, TRUE, TRUE, 0);
 
 	update_chat_model_button();
 	update_chat_input_height(buf, NULL);
 	update_chat_input_char_count(buf);
+	update_chat_attachments_tooltip();
+
+	/* Attachments panel CSS styling */
+	GtkCssProvider *att_css_prov = gtk_css_provider_new();
+	const gchar *att_css =
+		".ai-attachment-panel {\n"
+		"    border: 1px solid alpha(@borders, 0.7);\n"
+		"    border-radius: 6px;\n"
+		"    background-color: @theme_base_color;\n"
+		"    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);\n"
+		"}\n"
+		".ai-attachment-header {\n"
+		"    border-bottom: 1px solid alpha(@borders, 0.4);\n"
+		"    background-color: alpha(@theme_bg_color, 0.4);\n"
+		"    padding: 2px 6px;\n"
+		"}\n"
+		".ai-attachment-handle-top {\n"
+		"    background-color: alpha(@borders, 0.4);\n"
+		"    min-height: 4px;\n"
+		"}\n"
+		".ai-attachment-handle-top:hover {\n"
+		"    background-color: alpha(@theme_selected_bg_color, 0.8);\n"
+		"}\n"
+		".ai-attachment-handle-right {\n"
+		"    background-color: alpha(@borders, 0.4);\n"
+		"    min-width: 4px;\n"
+		"}\n"
+		".ai-attachment-handle-right:hover {\n"
+		"    background-color: alpha(@theme_selected_bg_color, 0.8);\n"
+		"}\n";
+	gtk_css_provider_load_from_data(att_css_prov, att_css, -1, NULL);
+	gtk_style_context_add_provider_for_screen(gdk_screen_get_default(),
+	                                          GTK_STYLE_PROVIDER(att_css_prov),
+	                                          GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+	g_object_unref(att_css_prov);
 
 	gtk_widget_show_all(chat_vbox);
 
@@ -2399,12 +3418,14 @@ GtkWidget *chat_panel_create(void)
 	}
 
 	ai_chat_panel = root_container;
+	gdk_event_handler_set(ai_sidekick_gdk_event_handler, NULL, NULL);
 	return ai_chat_panel;
 }
 
 void chat_panel_cleanup(void)
 {
 	DBG_STR_LOG("chat_panel_cleanup: destroying chat widgets and history");
+	gdk_event_handler_set((GdkEventFunc)(void (*)(void))gtk_main_do_event, NULL, NULL);
 	if (active_cancellable)
 	{
 		g_cancellable_cancel(active_cancellable);
@@ -2469,6 +3490,21 @@ void chat_panel_cleanup(void)
 		chat_input_textview = NULL;
 		chat_input_scroll = NULL;
 		hide_thoughts_chk = NULL;
+		chat_btn_add_file = NULL;
+		chat_btn_attachments = NULL;
+	}
+
+	if (attachments_panel)
+	{
+		gtk_widget_destroy(attachments_panel);
+		attachments_panel = NULL;
+		attachments_dialog_list_box = NULL;
+	}
+
+	if (chat_selected_attachment_ids)
+	{
+		g_hash_table_destroy(chat_selected_attachment_ids);
+		chat_selected_attachment_ids = NULL;
 	}
 
 	if (chat_history)

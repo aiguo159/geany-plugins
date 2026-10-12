@@ -27,6 +27,7 @@
 #include "ai_sidekick_export.h"
 #include "ai_sidekick_pref.h"
 #include "ai_sidekick_db.h"
+#include "ai_sidekick_attachment.h"
 #include <string.h>
 #include <glib/gi18n.h>
 
@@ -1026,6 +1027,17 @@ static GtkWidget *viewer_gtk_create_widget(void)
 	return gtk_scrolled_window;
 }
 
+static void on_viewer_open_attachment_clicked(GtkButton *btn, gpointer user_data)
+{
+	(void)btn;
+	gint64 att_id = (gint64)(gintptr)user_data;
+	AIAttachmentInfo *att = db_attachment_get(att_id);
+	if (!att)
+		return;
+	ai_sidekick_attachment_open_file(att, NULL);
+	db_free_attachment_info(att);
+}
+
 static void viewer_gtk_append_user_message(const gchar *id_str, const gchar *raw_text,
                                            gboolean is_queued, const gchar *timestamp)
 {
@@ -1115,6 +1127,39 @@ static void viewer_gtk_append_user_message(const gchar *id_str, const gchar *raw
 	gtk_widget_set_no_show_all(collapsed_label, TRUE);
 	gtk_widget_hide(collapsed_label);
 	gtk_box_pack_start(GTK_BOX(vbox), collapsed_label, FALSE, FALSE, 0);
+
+	/* Show attachment pills if any are associated with this user message */
+	gint64 msg_db_id = 0;
+	if (id_str && g_str_has_prefix(id_str, "msg_"))
+		msg_db_id = g_ascii_strtoll(id_str + 4, NULL, 10);
+	else if (id_str && g_str_has_prefix(id_str, "u_"))
+		msg_db_id = g_ascii_strtoll(id_str + 2, NULL, 10);
+
+	if (msg_db_id > 0)
+	{
+		GList *msg_atts = db_attachment_list_by_message(msg_db_id);
+		if (msg_atts)
+		{
+			GtkWidget *att_bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+			gtk_widget_set_margin_top(att_bar, 2);
+			gtk_widget_set_margin_bottom(att_bar, 2);
+
+			for (GList *iter = msg_atts; iter != NULL; iter = iter->next)
+			{
+				AIAttachmentInfo *att = (AIAttachmentInfo *)iter->data;
+				gchar *btn_label = g_strdup_printf("📎 %s", att->original_filename ? att->original_filename : "attachment");
+				GtkWidget *pill_btn = gtk_button_new_with_label(btn_label);
+				g_free(btn_label);
+				gtk_widget_set_can_focus(pill_btn, FALSE);
+				gtk_widget_set_tooltip_text(pill_btn, _("Open read-only copy"));
+				g_signal_connect_data(pill_btn, "clicked", G_CALLBACK(on_viewer_open_attachment_clicked),
+				                      GINT_TO_POINTER((gint)att->id), NULL, 0);
+				gtk_box_pack_start(GTK_BOX(att_bar), pill_btn, FALSE, FALSE, 0);
+			}
+			db_free_attachment_list(msg_atts);
+			gtk_box_pack_start(GTK_BOX(vbox), att_bar, FALSE, FALSE, 0);
+		}
+	}
 
 	/* Body text */
 	GtkWidget *body_label = gtk_label_new(raw_text);

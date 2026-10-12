@@ -187,6 +187,24 @@ static void db_run_migrations(void)
 
 	/* Migration: add combo_name column to ai_models if missing */
 	sqlite3_exec(db_handle, "ALTER TABLE ai_models ADD COLUMN combo_name TEXT;", NULL, NULL, NULL);
+
+	/* Migration: ensure attachments table exists */
+	sqlite3_exec(db_handle,
+		"CREATE TABLE IF NOT EXISTS attachments ("
+		"    id INTEGER PRIMARY KEY AUTOINCREMENT,"
+		"    conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,"
+		"    message_id INTEGER DEFAULT 0,"
+		"    original_filename TEXT NOT NULL,"
+		"    stored_path TEXT NOT NULL,"
+		"    file_size INTEGER NOT NULL,"
+		"    mime_type TEXT NOT NULL,"
+		"    file_hash TEXT NOT NULL,"
+		"    source_type TEXT NOT NULL DEFAULT 'local',"
+		"    created_at INTEGER NOT NULL"
+		");", NULL, NULL, NULL);
+	sqlite3_exec(db_handle, "CREATE INDEX IF NOT EXISTS idx_attachments_conv ON attachments(conversation_id);", NULL, NULL, NULL);
+	sqlite3_exec(db_handle, "CREATE INDEX IF NOT EXISTS idx_attachments_msg ON attachments(message_id);", NULL, NULL, NULL);
+	sqlite3_exec(db_handle, "CREATE INDEX IF NOT EXISTS idx_attachments_hash ON attachments(file_hash);", NULL, NULL, NULL);
 }
 
 /* Role conversion helpers */
@@ -374,7 +392,8 @@ gboolean db_init(void)
 		"    branch_message_id INTEGER REFERENCES messages(id),"
 		"    is_deleted INTEGER NOT NULL DEFAULT 0,"
 		"    created_at INTEGER NOT NULL,"
-		"    updated_at INTEGER NOT NULL"
+		"    updated_at INTEGER NOT NULL,"
+		"    last_model_id INTEGER REFERENCES ai_models(id)"
 		");\n"
 		"CREATE TABLE IF NOT EXISTS messages ("
 		"    id INTEGER PRIMARY KEY,"
@@ -416,7 +435,22 @@ gboolean db_init(void)
 		"END;\n"
 		"CREATE TRIGGER IF NOT EXISTS trg_conversations_ad AFTER DELETE ON conversations BEGIN\n"
 		"    DELETE FROM messages_fts WHERE conversation_id = old.id;\n"
-		"END;";
+		"END;\n"
+		"CREATE TABLE IF NOT EXISTS attachments (\n"
+		"    id INTEGER PRIMARY KEY AUTOINCREMENT,\n"
+		"    conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,\n"
+		"    message_id INTEGER DEFAULT 0,\n"
+		"    original_filename TEXT NOT NULL,\n"
+		"    stored_path TEXT NOT NULL,\n"
+		"    file_size INTEGER NOT NULL,\n"
+		"    mime_type TEXT NOT NULL,\n"
+		"    file_hash TEXT NOT NULL,\n"
+		"    source_type TEXT NOT NULL DEFAULT 'local',\n"
+		"    created_at INTEGER NOT NULL\n"
+		");\n"
+		"CREATE INDEX IF NOT EXISTS idx_attachments_conv ON attachments(conversation_id);\n"
+		"CREATE INDEX IF NOT EXISTS idx_attachments_msg ON attachments(message_id);\n"
+		"CREATE INDEX IF NOT EXISTS idx_attachments_hash ON attachments(file_hash);";
 
 	char *err_msg = NULL;
 	if (sqlite3_exec(db_handle, schema, NULL, NULL, &err_msg) != SQLITE_OK)
@@ -435,6 +469,9 @@ gboolean db_init(void)
 		"SELECT conversation_id, id, role, content FROM messages "
 		"WHERE id NOT IN (SELECT message_id FROM messages_fts);",
 		NULL, NULL, NULL);
+
+	/* Migration: add last_model_id column to conversations if not present */
+	sqlite3_exec(db_handle, "ALTER TABLE conversations ADD COLUMN last_model_id INTEGER REFERENCES ai_models(id);", NULL, NULL, NULL);
 
 	/* Ensure active_conversation_id is initialized */
 	if (active_conversation_id <= 0)
@@ -726,7 +763,7 @@ gint64 db_conversation_create(const gchar *title)
 	if (!db_handle && !db_init())
 		return 0;
 
-	const char *sql = "INSERT INTO conversations (user_id, title, created_at, updated_at) VALUES (1, ?, ?, ?);";
+	const char *sql = "INSERT INTO conversations (user_id, title, created_at, updated_at, last_model_id) VALUES (1, ?, ?, ?, ?);";
 	sqlite3_stmt *stmt = NULL;
 	gint64 conv_id = 0;
 
@@ -737,6 +774,10 @@ gint64 db_conversation_create(const gchar *title)
 		sqlite3_bind_text(stmt, 1, t, -1, SQLITE_TRANSIENT);
 		sqlite3_bind_int64(stmt, 2, now_ms);
 		sqlite3_bind_int64(stmt, 3, now_ms);
+		if (active_model_id > 0)
+			sqlite3_bind_int(stmt, 4, active_model_id);
+		else
+			sqlite3_bind_null(stmt, 4);
 
 		if (sqlite3_step(stmt) == SQLITE_DONE)
 		{
@@ -841,7 +882,7 @@ AIConversationInfo *db_conversation_get(gint64 conversation_id)
 	if (!db_handle || conversation_id <= 0)
 		return NULL;
 
-	const char *sql = "SELECT id, user_id, title, parent_conversation_id, branch_message_id, is_deleted, created_at, updated_at "
+	const char *sql = "SELECT id, user_id, title, parent_conversation_id, branch_message_id, is_deleted, created_at, updated_at, last_model_id "
 	                  "FROM conversations WHERE id = ? LIMIT 1;";
 	sqlite3_stmt *stmt = NULL;
 	AIConversationInfo *info = NULL;
@@ -862,6 +903,8 @@ AIConversationInfo *db_conversation_get(gint64 conversation_id)
 			info->is_deleted = sqlite3_column_int(stmt, 5) ? TRUE : FALSE;
 			info->created_at = sqlite3_column_int64(stmt, 6);
 			info->updated_at = sqlite3_column_int64(stmt, 7);
+			if (sqlite3_column_type(stmt, 8) != SQLITE_NULL)
+				info->last_model_id = sqlite3_column_int(stmt, 8);
 		}
 		sqlite3_finalize(stmt);
 	}
@@ -873,7 +916,7 @@ GList *db_conversation_list(void)
 	if (!db_handle && !db_init())
 		return NULL;
 
-	const char *sql = "SELECT id, user_id, title, parent_conversation_id, branch_message_id, is_deleted, created_at, updated_at "
+	const char *sql = "SELECT id, user_id, title, parent_conversation_id, branch_message_id, is_deleted, created_at, updated_at, last_model_id "
 	                  "FROM conversations WHERE is_deleted = 0 ORDER BY updated_at DESC, id DESC;";
 	sqlite3_stmt *stmt = NULL;
 	GList *list = NULL;
@@ -893,6 +936,8 @@ GList *db_conversation_list(void)
 			info->is_deleted = sqlite3_column_int(stmt, 5) ? TRUE : FALSE;
 			info->created_at = sqlite3_column_int64(stmt, 6);
 			info->updated_at = sqlite3_column_int64(stmt, 7);
+			if (sqlite3_column_type(stmt, 8) != SQLITE_NULL)
+				info->last_model_id = sqlite3_column_int(stmt, 8);
 			list = g_list_append(list, info);
 		}
 		sqlite3_finalize(stmt);
@@ -1026,6 +1071,79 @@ gint64 db_conversation_get_latest_message_id(gint64 conversation_id)
 	return max_id;
 }
 
+gboolean db_conversation_set_last_model_id(gint64 conversation_id, gint model_id)
+{
+	if (!db_handle && !db_init())
+		return FALSE;
+	if (conversation_id <= 0)
+		return FALSE;
+
+	const char *sql = (model_id > 0)
+		? "UPDATE conversations SET last_model_id = ? WHERE id = ?;"
+		: "UPDATE conversations SET last_model_id = NULL WHERE id = ?;";
+	sqlite3_stmt *stmt = NULL;
+	gboolean ok = FALSE;
+
+	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		if (model_id > 0)
+		{
+			sqlite3_bind_int(stmt, 1, model_id);
+			sqlite3_bind_int64(stmt, 2, conversation_id);
+		}
+		else
+		{
+			sqlite3_bind_int64(stmt, 1, conversation_id);
+		}
+		ok = (sqlite3_step(stmt) == SQLITE_DONE);
+		sqlite3_finalize(stmt);
+	}
+	return ok;
+}
+
+gint db_conversation_get_last_model_id(gint64 conversation_id)
+{
+	if (!db_handle && !db_init())
+		return 0;
+	if (conversation_id <= 0)
+		return 0;
+
+	gint model_id = 0;
+	const char *sql_conv = "SELECT last_model_id FROM conversations WHERE id = ? LIMIT 1;";
+	sqlite3_stmt *stmt = NULL;
+	if (sqlite3_prepare_v2(db_handle, sql_conv, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		sqlite3_bind_int64(stmt, 1, conversation_id);
+		if (sqlite3_step(stmt) == SQLITE_ROW)
+		{
+			if (sqlite3_column_type(stmt, 0) != SQLITE_NULL)
+				model_id = sqlite3_column_int(stmt, 0);
+		}
+		sqlite3_finalize(stmt);
+	}
+
+	if (model_id > 0)
+		return model_id;
+
+	/* Fall back to checking the latest message in this conversation */
+	const char *sql_msg = "SELECT ai_model_id FROM messages WHERE conversation_id = ? AND ai_model_id > 0 ORDER BY id DESC LIMIT 1;";
+	if (sqlite3_prepare_v2(db_handle, sql_msg, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		sqlite3_bind_int64(stmt, 1, conversation_id);
+		if (sqlite3_step(stmt) == SQLITE_ROW)
+		{
+			model_id = sqlite3_column_int(stmt, 0);
+		}
+		sqlite3_finalize(stmt);
+	}
+
+	if (model_id > 0)
+	{
+		db_conversation_set_last_model_id(conversation_id, model_id);
+	}
+	return model_id;
+}
+
 gint64 db_conversation_branch(gint64 parent_id, gint64 branch_message_id, const gchar *custom_title)
 {
 	if (!db_handle && !db_init())
@@ -1073,6 +1191,13 @@ gint64 db_conversation_branch(gint64 parent_id, gint64 branch_message_id, const 
 			branch_id = sqlite3_last_insert_rowid(db_handle);
 		}
 		sqlite3_finalize(stmt);
+	}
+
+	if (branch_id > 0)
+	{
+		gint parent_model_id = db_conversation_get_last_model_id(parent_id);
+		if (parent_model_id > 0)
+			db_conversation_set_last_model_id(branch_id, parent_model_id);
 	}
 
 	g_free(title);
@@ -1784,6 +1909,354 @@ void db_free_message_info(AIMessageInfo *info)
 void db_free_message_list(GList *list)
 {
 	g_list_free_full(list, (GDestroyNotify)db_free_message_info);
+}
+
+gboolean db_message_set_attach_list(gint64 message_id, const gchar *attach_list_json)
+{
+	if (!db_handle || message_id <= 0)
+		return FALSE;
+
+	const char *sql = "UPDATE messages SET attach_list = ? WHERE id = ?;";
+	sqlite3_stmt *stmt = NULL;
+	gboolean ok = FALSE;
+
+	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		if (attach_list_json && *attach_list_json)
+			sqlite3_bind_text(stmt, 1, attach_list_json, -1, SQLITE_STATIC);
+		else
+			sqlite3_bind_null(stmt, 1);
+		sqlite3_bind_int64(stmt, 2, message_id);
+		ok = (sqlite3_step(stmt) == SQLITE_DONE);
+		sqlite3_finalize(stmt);
+	}
+	return ok;
+}
+
+GList *db_message_get_attachment_ids(gint64 message_id)
+{
+	if (!db_handle || message_id <= 0)
+		return NULL;
+
+	AIMessageInfo *msg = db_message_get(message_id);
+	if (!msg)
+		return NULL;
+
+	GList *ids = NULL;
+	if (msg->attach_list && *msg->attach_list)
+	{
+		const gchar *p = msg->attach_list;
+		while (*p)
+		{
+			if (g_ascii_isdigit(*p))
+			{
+				gint64 val = g_ascii_strtoll(p, (gchar **)&p, 10);
+				gint64 *id_ptr = g_new(gint64, 1);
+				*id_ptr = val;
+				ids = g_list_append(ids, id_ptr);
+			}
+			else
+			{
+				p++;
+			}
+		}
+	}
+	db_free_message_info(msg);
+	return ids;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Attachment Database Operations                                             */
+/* -------------------------------------------------------------------------- */
+
+gint64 db_attachment_add(gint64 conversation_id, const gchar *original_filename,
+	const gchar *stored_path, gint64 file_size,
+	const gchar *mime_type, const gchar *file_hash,
+	const gchar *source_type)
+{
+	if (!db_handle && !db_init())
+		return 0;
+	if (!original_filename || !stored_path || !file_hash)
+		return 0;
+
+	if (conversation_id <= 0)
+		conversation_id = db_get_active_conversation_id();
+
+	const char *sql =
+		"INSERT INTO attachments (conversation_id, message_id, original_filename, "
+		"                         stored_path, file_size, mime_type, file_hash, "
+		"                         source_type, created_at) "
+		"VALUES (?, 0, ?, ?, ?, ?, ?, ?, ?);";
+	sqlite3_stmt *stmt = NULL;
+	gint64 new_id = 0;
+
+	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		gint64 now_ms = g_get_real_time() / 1000;
+		sqlite3_bind_int64(stmt, 1, conversation_id);
+		sqlite3_bind_text(stmt, 2, original_filename, -1, SQLITE_STATIC);
+		sqlite3_bind_text(stmt, 3, stored_path, -1, SQLITE_STATIC);
+		sqlite3_bind_int64(stmt, 4, file_size);
+		sqlite3_bind_text(stmt, 5, mime_type ? mime_type : "application/octet-stream", -1, SQLITE_STATIC);
+		sqlite3_bind_text(stmt, 6, file_hash, -1, SQLITE_STATIC);
+		sqlite3_bind_text(stmt, 7, source_type ? source_type : "local", -1, SQLITE_STATIC);
+		sqlite3_bind_int64(stmt, 8, now_ms);
+
+		if (sqlite3_step(stmt) == SQLITE_DONE)
+			new_id = sqlite3_last_insert_rowid(db_handle);
+		sqlite3_finalize(stmt);
+	}
+	return new_id;
+}
+
+AIAttachmentInfo *db_attachment_get(gint64 id)
+{
+	if (!db_handle && !db_init())
+		return NULL;
+	if (id <= 0)
+		return NULL;
+
+	const char *sql =
+		"SELECT id, conversation_id, message_id, original_filename, stored_path, "
+		"       file_size, mime_type, file_hash, source_type, created_at "
+		"FROM attachments WHERE id = ? LIMIT 1;";
+	sqlite3_stmt *stmt = NULL;
+	AIAttachmentInfo *info = NULL;
+
+	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		sqlite3_bind_int64(stmt, 1, id);
+		if (sqlite3_step(stmt) == SQLITE_ROW)
+		{
+			info = g_new0(AIAttachmentInfo, 1);
+			info->id = sqlite3_column_int64(stmt, 0);
+			info->conversation_id = sqlite3_column_int64(stmt, 1);
+			info->message_id = sqlite3_column_int64(stmt, 2);
+			info->original_filename = g_strdup((const gchar *)sqlite3_column_text(stmt, 3));
+			info->stored_path = g_strdup((const gchar *)sqlite3_column_text(stmt, 4));
+			info->file_size = sqlite3_column_int64(stmt, 5);
+			info->mime_type = g_strdup((const gchar *)sqlite3_column_text(stmt, 6));
+			info->file_hash = g_strdup((const gchar *)sqlite3_column_text(stmt, 7));
+			info->source_type = g_strdup((const gchar *)sqlite3_column_text(stmt, 8));
+			info->created_at = sqlite3_column_int64(stmt, 9);
+		}
+		sqlite3_finalize(stmt);
+	}
+	return info;
+}
+
+AIAttachmentInfo *db_attachment_find_by_hash(const gchar *hash)
+{
+	if (!db_handle && !db_init())
+		return NULL;
+	if (!hash || !*hash)
+		return NULL;
+
+	const char *sql =
+		"SELECT id, conversation_id, message_id, original_filename, stored_path, "
+		"       file_size, mime_type, file_hash, source_type, created_at "
+		"FROM attachments WHERE file_hash = ? ORDER BY id DESC LIMIT 1;";
+	sqlite3_stmt *stmt = NULL;
+	AIAttachmentInfo *info = NULL;
+
+	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		sqlite3_bind_text(stmt, 1, hash, -1, SQLITE_STATIC);
+		if (sqlite3_step(stmt) == SQLITE_ROW)
+		{
+			info = g_new0(AIAttachmentInfo, 1);
+			info->id = sqlite3_column_int64(stmt, 0);
+			info->conversation_id = sqlite3_column_int64(stmt, 1);
+			info->message_id = sqlite3_column_int64(stmt, 2);
+			info->original_filename = g_strdup((const gchar *)sqlite3_column_text(stmt, 3));
+			info->stored_path = g_strdup((const gchar *)sqlite3_column_text(stmt, 4));
+			info->file_size = sqlite3_column_int64(stmt, 5);
+			info->mime_type = g_strdup((const gchar *)sqlite3_column_text(stmt, 6));
+			info->file_hash = g_strdup((const gchar *)sqlite3_column_text(stmt, 7));
+			info->source_type = g_strdup((const gchar *)sqlite3_column_text(stmt, 8));
+			info->created_at = sqlite3_column_int64(stmt, 9);
+		}
+		sqlite3_finalize(stmt);
+	}
+	return info;
+}
+
+GList *db_attachment_list_by_conversation(gint64 conversation_id)
+{
+	if (!db_handle && !db_init())
+		return NULL;
+	if (conversation_id <= 0)
+		return NULL;
+
+	const char *sql =
+		"SELECT id, conversation_id, message_id, original_filename, stored_path, "
+		"       file_size, mime_type, file_hash, source_type, created_at "
+		"FROM attachments WHERE conversation_id = ? ORDER BY id ASC;";
+	sqlite3_stmt *stmt = NULL;
+	GList *list = NULL;
+
+	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		sqlite3_bind_int64(stmt, 1, conversation_id);
+		while (sqlite3_step(stmt) == SQLITE_ROW)
+		{
+			AIAttachmentInfo *info = g_new0(AIAttachmentInfo, 1);
+			info->id = sqlite3_column_int64(stmt, 0);
+			info->conversation_id = sqlite3_column_int64(stmt, 1);
+			info->message_id = sqlite3_column_int64(stmt, 2);
+			info->original_filename = g_strdup((const gchar *)sqlite3_column_text(stmt, 3));
+			info->stored_path = g_strdup((const gchar *)sqlite3_column_text(stmt, 4));
+			info->file_size = sqlite3_column_int64(stmt, 5);
+			info->mime_type = g_strdup((const gchar *)sqlite3_column_text(stmt, 6));
+			info->file_hash = g_strdup((const gchar *)sqlite3_column_text(stmt, 7));
+			info->source_type = g_strdup((const gchar *)sqlite3_column_text(stmt, 8));
+			info->created_at = sqlite3_column_int64(stmt, 9);
+			list = g_list_append(list, info);
+		}
+		sqlite3_finalize(stmt);
+	}
+	return list;
+}
+
+GList *db_attachment_list_by_message(gint64 message_id)
+{
+	if (!db_handle && !db_init())
+		return NULL;
+	if (message_id <= 0)
+		return NULL;
+
+	/* Check if message has explicit attach_list JSON */
+	GList *id_list = db_message_get_attachment_ids(message_id);
+	if (id_list)
+	{
+		GList *list = NULL;
+		for (GList *iter = id_list; iter != NULL; iter = iter->next)
+		{
+			gint64 att_id = *(gint64 *)iter->data;
+			AIAttachmentInfo *att = db_attachment_get(att_id);
+			if (att)
+				list = g_list_append(list, att);
+		}
+		g_list_free_full(id_list, g_free);
+		return list;
+	}
+
+	/* Fallback: query attachments table by message_id */
+	const char *sql =
+		"SELECT id, conversation_id, message_id, original_filename, stored_path, "
+		"       file_size, mime_type, file_hash, source_type, created_at "
+		"FROM attachments WHERE message_id = ? ORDER BY id ASC;";
+	sqlite3_stmt *stmt = NULL;
+	GList *list = NULL;
+
+	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		sqlite3_bind_int64(stmt, 1, message_id);
+		while (sqlite3_step(stmt) == SQLITE_ROW)
+		{
+			AIAttachmentInfo *info = g_new0(AIAttachmentInfo, 1);
+			info->id = sqlite3_column_int64(stmt, 0);
+			info->conversation_id = sqlite3_column_int64(stmt, 1);
+			info->message_id = sqlite3_column_int64(stmt, 2);
+			info->original_filename = g_strdup((const gchar *)sqlite3_column_text(stmt, 3));
+			info->stored_path = g_strdup((const gchar *)sqlite3_column_text(stmt, 4));
+			info->file_size = sqlite3_column_int64(stmt, 5);
+			info->mime_type = g_strdup((const gchar *)sqlite3_column_text(stmt, 6));
+			info->file_hash = g_strdup((const gchar *)sqlite3_column_text(stmt, 7));
+			info->source_type = g_strdup((const gchar *)sqlite3_column_text(stmt, 8));
+			info->created_at = sqlite3_column_int64(stmt, 9);
+			list = g_list_append(list, info);
+		}
+		sqlite3_finalize(stmt);
+	}
+	return list;
+}
+
+gboolean db_attachment_commit_to_message(gint64 id, gint64 message_id)
+{
+	if (!db_handle || id <= 0 || message_id <= 0)
+		return FALSE;
+
+	const char *sql = "UPDATE attachments SET message_id = ? WHERE id = ?;";
+	sqlite3_stmt *stmt = NULL;
+	gboolean ok = FALSE;
+
+	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		sqlite3_bind_int64(stmt, 1, message_id);
+		sqlite3_bind_int64(stmt, 2, id);
+		ok = (sqlite3_step(stmt) == SQLITE_DONE);
+		sqlite3_finalize(stmt);
+	}
+	return ok;
+}
+
+gboolean db_attachment_delete(gint64 id)
+{
+	if (!db_handle || id <= 0)
+		return FALSE;
+
+	/* Verify not committed/used */
+	AIAttachmentInfo *att = db_attachment_get(id);
+	if (!att)
+		return FALSE;
+	if (att->message_id > 0)
+	{
+		db_free_attachment_info(att);
+		return FALSE; /* Cannot delete used attachment */
+	}
+	db_free_attachment_info(att);
+
+	const char *sql = "DELETE FROM attachments WHERE id = ?;";
+	sqlite3_stmt *stmt = NULL;
+	gboolean ok = FALSE;
+
+	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		sqlite3_bind_int64(stmt, 1, id);
+		ok = (sqlite3_step(stmt) == SQLITE_DONE);
+		sqlite3_finalize(stmt);
+	}
+	return ok;
+}
+
+gboolean db_attachment_is_path_shared(const gchar *stored_path, gint64 exclude_id)
+{
+	if (!db_handle || !stored_path)
+		return FALSE;
+
+	const char *sql = "SELECT count(*) FROM attachments WHERE stored_path = ? AND id != ?;";
+	sqlite3_stmt *stmt = NULL;
+	gboolean shared = FALSE;
+
+	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		sqlite3_bind_text(stmt, 1, stored_path, -1, SQLITE_STATIC);
+		sqlite3_bind_int64(stmt, 2, exclude_id);
+		if (sqlite3_step(stmt) == SQLITE_ROW)
+		{
+			shared = (sqlite3_column_int(stmt, 0) > 0);
+		}
+		sqlite3_finalize(stmt);
+	}
+	return shared;
+}
+
+void db_free_attachment_info(AIAttachmentInfo *info)
+{
+	if (!info)
+		return;
+	g_free(info->original_filename);
+	g_free(info->stored_path);
+	g_free(info->mime_type);
+	g_free(info->file_hash);
+	g_free(info->source_type);
+	g_free(info);
+}
+
+void db_free_attachment_list(GList *list)
+{
+	g_list_free_full(list, (GDestroyNotify)db_free_attachment_info);
 }
 
 /* -------------------------------------------------------------------------- */
