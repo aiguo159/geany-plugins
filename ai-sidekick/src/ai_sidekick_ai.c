@@ -1077,10 +1077,12 @@ void ai_send_prompt_stream_with_model(const gchar *model_name, const gchar *mess
 	const gchar *effective_model = (model_name && *model_name) ? model_name : selected_model;
 	gchar *url = NULL;
 	SoupMessage *msg = build_ai_message(ai_provider, effective_model, api_key, openai_compatible_host, message, history, TRUE, &url);
-	if (!msg || !url)
+	if (!msg || !url || !soup_session)
 	{
 		if (callback)
-			callback("Please configure AI provider and model in Preferences first.", FALSE, TRUE, FALSE, user_data);
+			callback(!soup_session ? "Network session is not initialized." : "Please configure AI provider and model in Preferences first.", FALSE, TRUE, FALSE, user_data);
+		if (msg)
+			g_object_unref(msg);
 		g_free(url);
 		return;
 	}
@@ -1112,10 +1114,12 @@ void ai_send_prompt_with_model(const gchar *model_name, const gchar *message, Ai
 	const gchar *effective_model = (model_name && *model_name) ? model_name : selected_model;
 	gchar *url = NULL;
 	SoupMessage *msg = build_ai_message(ai_provider, effective_model, api_key, openai_compatible_host, message, NULL, FALSE, &url);
-	if (!msg || !url)
+	if (!msg || !url || !soup_session)
 	{
 		if (callback)
-			callback("Please configure AI provider and model in Preferences first.", TRUE, user_data);
+			callback(!soup_session ? "Network session is not initialized." : "Please configure AI provider and model in Preferences first.", TRUE, user_data);
+		if (msg)
+			g_object_unref(msg);
 		g_free(url);
 		return;
 	}

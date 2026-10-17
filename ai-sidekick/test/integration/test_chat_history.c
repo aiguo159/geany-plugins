@@ -123,6 +123,20 @@ static GtkWidget *find_widget_by_class(GtkWidget *widget, const gchar *cls)
 	return NULL;
 }
 
+static gint64 get_latest_user_message_id(GList *(*list_fn)(gint64), void (*free_fn)(GList*), gint64 conv_id)
+{
+	GList *msgs = list_fn(conv_id);
+	gint64 last_u = 0;
+	for (GList *l = msgs; l != NULL; l = l->next)
+	{
+		AIMessageInfo *mi = (AIMessageInfo *)l->data;
+		if (mi && mi->role == AI_ROLE_USER)
+			last_u = mi->id;
+	}
+	free_fn(msgs);
+	return last_u;
+}
+
 static GtkWidget *find_button_by_label(GtkWidget *widget, const gchar *label_sub)
 {
 	if (!widget) return NULL;
@@ -1400,6 +1414,186 @@ int main(int argc, char **argv)
 	while (gtk_events_pending()) gtk_main_iteration();
 	g_assert_false(gtk_widget_get_visible(att_panel));
 	g_print("   PASS: In-panel Attachments Panel ('A' button) toggles, contains close button and handles, dismisses on Escape and outside click\n\n");
+
+	/* Test Attachment Badge ('A' button) and Persistent Inclusion */
+	g_print("   Testing Attachment Badge count and persistent inclusion...\n");
+	GtkWidget *a_badge = find_widget_by_class(a_btn, "ai-badge");
+	g_assert_nonnull(a_badge);
+	g_assert_false(gtk_widget_get_visible(a_badge));
+
+	/* Dynamic symbols needed for attachment integration test */
+	AIAttachmentInfo *(*store_file_fn)(gint64, const gchar*, GError**) = NULL;
+	void (*attach_id_fn)(gint64) = NULL;
+	void (*free_att_info_fn)(AIAttachmentInfo*) = NULL;
+	GList *(*get_att_ids_fn)(gint64) = NULL;
+	GList *(*list_conv_msgs_fn)(gint64) = NULL;
+	void (*free_conv_msgs_fn)(GList*) = NULL;
+	GList *(*list_conv_atts_fn)(gint64) = NULL;
+	void (*free_conv_atts_fn)(GList*) = NULL;
+	gint64 *active_conv_ptr = NULL;
+
+	g_assert(g_module_symbol(mod, "ai_sidekick_attachment_store_local_file", (gpointer*)&store_file_fn));
+	g_assert(g_module_symbol(mod, "chat_panel_attach_file_id", (gpointer*)&attach_id_fn));
+	g_assert(g_module_symbol(mod, "db_free_attachment_info", (gpointer*)&free_att_info_fn));
+	g_assert(g_module_symbol(mod, "db_message_get_attachment_ids", (gpointer*)&get_att_ids_fn));
+	g_assert(g_module_symbol(mod, "db_message_list_by_conversation", (gpointer*)&list_conv_msgs_fn));
+	g_assert(g_module_symbol(mod, "db_free_message_list", (gpointer*)&free_conv_msgs_fn));
+	g_assert(g_module_symbol(mod, "db_attachment_list_by_conversation", (gpointer*)&list_conv_atts_fn));
+	g_assert(g_module_symbol(mod, "db_free_attachment_list", (gpointer*)&free_conv_atts_fn));
+	g_assert(g_module_symbol(mod, "active_conversation_id", (gpointer*)&active_conv_ptr));
+
+	gchar *test_src_path = g_build_filename(g_get_tmp_dir(), "ai_sk_badge_test.txt", NULL);
+	g_file_set_contents(test_src_path, "Content for badge and retention test", -1, NULL);
+
+	GError *store_err = NULL;
+	AIAttachmentInfo *ainfo = store_file_fn(*active_conv_ptr, test_src_path, &store_err);
+	g_assert_nonnull(ainfo);
+	g_assert_null(store_err);
+	gint64 test_aid = ainfo->id;
+	free_att_info_fn(ainfo);
+
+	/* Attach the file and verify badge appears with count 1 */
+	attach_id_fn(test_aid);
+	while (gtk_events_pending()) gtk_main_iteration();
+	g_assert_true(gtk_widget_get_visible(a_badge));
+	g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(a_badge)), ==, "1");
+
+	/* Send message 1 - attachment is included */
+	chat_panel_send_message_fn("Message 1 with attachment");
+	while (gtk_events_pending()) gtk_main_iteration();
+	gint64 m1_id = get_latest_user_message_id(list_conv_msgs_fn, free_conv_msgs_fn, *active_conv_ptr);
+	g_assert_cmpint(m1_id, >, 0);
+	GList *m1_atts = get_att_ids_fn(m1_id);
+	g_assert_cmpint(g_list_length(m1_atts), ==, 1);
+	g_assert_cmpint(*(gint64*)(m1_atts->data), ==, test_aid);
+	g_list_free_full(m1_atts, g_free);
+
+	/* Badge must remain visible with count 1 after message 1 sent */
+	g_assert_true(gtk_widget_get_visible(a_badge));
+	g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(a_badge)), ==, "1");
+
+	/* Send message 2 - attachment must automatically be included (persistent inclusion) */
+	chat_panel_send_message_fn("Message 2 - persistent attachment");
+	while (gtk_events_pending()) gtk_main_iteration();
+	gint64 m2_id = get_latest_user_message_id(list_conv_msgs_fn, free_conv_msgs_fn, *active_conv_ptr);
+	g_assert_cmpint(m2_id, >, m1_id);
+	GList *m2_atts = get_att_ids_fn(m2_id);
+	g_assert_cmpint(g_list_length(m2_atts), ==, 1);
+	g_assert_cmpint(*(gint64*)(m2_atts->data), ==, test_aid);
+	g_list_free_full(m2_atts, g_free);
+
+	/* Badge must still remain visible with count 1 */
+	g_assert_true(gtk_widget_get_visible(a_badge));
+	g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(a_badge)), ==, "1");
+
+	/* Un-select attachment via 'A' command checkbox */
+	gtk_button_clicked(GTK_BUTTON(a_btn));
+	while (gtk_events_pending()) gtk_main_iteration();
+	GtkWidget *chk = find_widget_by_tooltip(att_panel, "Include in next message");
+	g_assert_nonnull(chk);
+	g_assert_true(gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(chk)));
+
+	gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(chk), FALSE);
+	while (gtk_events_pending()) gtk_main_iteration();
+
+	/* Badge must now be hidden */
+	g_assert_false(gtk_widget_get_visible(a_badge));
+
+	/* Close 'A' panel */
+	gtk_button_clicked(GTK_BUTTON(a_btn));
+	while (gtk_events_pending()) gtk_main_iteration();
+
+	/* Send message 3 - attachment must NOT be included */
+	chat_panel_send_message_fn("Message 3 - unselected");
+	while (gtk_events_pending()) gtk_main_iteration();
+	gint64 m3_id = get_latest_user_message_id(list_conv_msgs_fn, free_conv_msgs_fn, *active_conv_ptr);
+	g_assert_cmpint(m3_id, >, m2_id);
+	GList *m3_atts = get_att_ids_fn(m3_id);
+	g_assert_null(m3_atts);
+	g_assert_false(gtk_widget_get_visible(a_badge));
+
+	/* Send message 4 - stays unselected in subsequent messages */
+	chat_panel_send_message_fn("Message 4 - stays unselected");
+	while (gtk_events_pending()) gtk_main_iteration();
+	gint64 m4_id = get_latest_user_message_id(list_conv_msgs_fn, free_conv_msgs_fn, *active_conv_ptr);
+	g_assert_cmpint(m4_id, >, m3_id);
+	GList *m4_atts = get_att_ids_fn(m4_id);
+	g_assert_null(m4_atts);
+	g_assert_false(gtk_widget_get_visible(a_badge));
+
+	/* Re-select via 'A' command checkbox */
+	gtk_button_clicked(GTK_BUTTON(a_btn));
+	while (gtk_events_pending()) gtk_main_iteration();
+	chk = find_widget_by_tooltip(att_panel, "Include in next message");
+	g_assert_nonnull(chk);
+	g_assert_false(gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(chk)));
+
+	gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(chk), TRUE);
+	while (gtk_events_pending()) gtk_main_iteration();
+
+	/* Badge must be visible again with count 1 */
+	g_assert_true(gtk_widget_get_visible(a_badge));
+	g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(a_badge)), ==, "1");
+
+	/* Close 'A' panel */
+	gtk_button_clicked(GTK_BUTTON(a_btn));
+	while (gtk_events_pending()) gtk_main_iteration();
+
+	/* Send message 5 - attachment must be included again */
+	chat_panel_send_message_fn("Message 5 - reselected");
+	while (gtk_events_pending()) gtk_main_iteration();
+	gint64 m5_id = get_latest_user_message_id(list_conv_msgs_fn, free_conv_msgs_fn, *active_conv_ptr);
+	g_assert_cmpint(m5_id, >, m4_id);
+	GList *m5_atts = get_att_ids_fn(m5_id);
+	g_assert_cmpint(g_list_length(m5_atts), ==, 1);
+	g_assert_cmpint(*(gint64*)(m5_atts->data), ==, test_aid);
+	g_list_free_full(m5_atts, g_free);
+	g_assert_true(gtk_widget_get_visible(a_badge));
+
+	/* Un-select attachment via 'A' command checkbox */
+	gtk_button_clicked(GTK_BUTTON(a_btn));
+	while (gtk_events_pending()) gtk_main_iteration();
+	chk = find_widget_by_tooltip(att_panel, "Include in next message");
+	g_assert_nonnull(chk);
+	gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(chk), FALSE);
+	while (gtk_events_pending()) gtk_main_iteration();
+	gtk_button_clicked(GTK_BUTTON(a_btn));
+	while (gtk_events_pending()) gtk_main_iteration();
+	g_assert_false(gtk_widget_get_visible(a_badge));
+
+	/* Add a duplicate file (ai_sk_dup_test.txt with identical content to test_src_path) */
+	gchar *dup_src_path = g_build_filename(g_get_tmp_dir(), "ai_sk_dup_test.txt", NULL);
+	g_file_set_contents(dup_src_path, "Content for badge and retention test", -1, NULL);
+
+	GError *dup_err = NULL;
+	AIAttachmentInfo *dup_ainfo = store_file_fn(*active_conv_ptr, dup_src_path, &dup_err);
+	g_assert_nonnull(dup_ainfo);
+	g_assert_null(dup_err);
+	/* Verify duplicate is ignored and existing attachment is returned */
+	g_assert_cmpint(dup_ainfo->id, ==, test_aid);
+
+	/* Select existing attachment (as done when adding file) */
+	attach_id_fn(dup_ainfo->id);
+	free_att_info_fn(dup_ainfo);
+	while (gtk_events_pending()) gtk_main_iteration();
+
+	/* Verify existing attachment is selected and badge is visible with count 1 */
+	g_assert_true(gtk_widget_get_visible(a_badge));
+	g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(a_badge)), ==, "1");
+
+	/* Verify only 1 attachment row exists in this conversation (no duplicate row added) */
+	GList *cur_conv_atts = list_conv_atts_fn(*active_conv_ptr);
+	g_assert_cmpint(g_list_length(cur_conv_atts), ==, 1);
+	free_conv_atts_fn(cur_conv_atts);
+
+	g_unlink(dup_src_path);
+	g_free(dup_src_path);
+
+	/* Clean up temp source file */
+	g_unlink(test_src_path);
+	g_free(test_src_path);
+
+	g_print("   PASS: Badge visibility/count, persistent attachment inclusion, and duplicate file reuse verified\n\n");
 
 	/* -----------------------------------------------------------------
 	 * 15. Testing Per-Conversation AI Provider & Model Memory & Restoration

@@ -60,6 +60,7 @@ static gint active_req_model_id = 0;
 static GHashTable *chat_selected_attachment_ids = NULL;
 static GtkWidget *chat_btn_add_file = NULL;
 static GtkWidget *chat_btn_attachments = NULL;
+static GtkWidget *chat_btn_attachments_badge = NULL;
 static GtkWidget *attachments_panel = NULL;
 static GtkWidget *attachments_dialog_list_box = NULL;
 extern SoupSession *soup_session;
@@ -107,6 +108,7 @@ static void update_chat_input_height(GtkTextBuffer *buffer, gpointer user_data);
 static void update_chat_input_char_count(GtkTextBuffer *buffer);
 static void on_chat_model_button_clicked(GtkButton *btn, gpointer user_data);
 static GtkWidget *create_icon_button(const gchar *icon_name, const gchar *fallback_text, const gchar *tooltip);
+static GtkWidget *create_attachments_button(void);
 static void update_chat_attachments_tooltip(void);
 static void refresh_attachments_dialog_if_open(void);
 static void on_add_file_clicked(GtkButton *button, gpointer user_data);
@@ -722,10 +724,20 @@ static void update_chat_attachments_tooltip(void)
 		gchar *tip = g_strdup_printf(_("Attachments (%u selected)"), count);
 		gtk_widget_set_tooltip_text(chat_btn_attachments, tip);
 		g_free(tip);
+
+		if (chat_btn_attachments_badge)
+		{
+			gchar *cnt_str = g_strdup_printf("%u", count);
+			gtk_label_set_text(GTK_LABEL(chat_btn_attachments_badge), cnt_str);
+			g_free(cnt_str);
+			gtk_widget_show(chat_btn_attachments_badge);
+		}
 	}
 	else
 	{
 		gtk_widget_set_tooltip_text(chat_btn_attachments, _("Attachments (0 selected)"));
+		if (chat_btn_attachments_badge)
+			gtk_widget_hide(chat_btn_attachments_badge);
 	}
 }
 
@@ -738,6 +750,17 @@ static void on_att_checkbox_toggled(GtkToggleButton *tb, gpointer user_data)
 	else
 		g_hash_table_remove(chat_selected_attachment_ids, GINT_TO_POINTER((gint)att_id));
 	update_chat_attachments_tooltip();
+}
+
+void chat_panel_attach_file_id(gint64 attachment_id)
+{
+	if (attachment_id <= 0)
+		return;
+
+	ensure_chat_selected_attachments();
+	g_hash_table_add(chat_selected_attachment_ids, GINT_TO_POINTER((gint)attachment_id));
+	update_chat_attachments_tooltip();
+	refresh_attachments_dialog_if_open();
 }
 
 static void on_att_open_clicked(GtkButton *btn, gpointer user_data)
@@ -1356,7 +1379,7 @@ static void on_add_local_file_activated(GtkMenuItem *item, gpointer user_data)
 			AIAttachmentInfo *att = ai_sidekick_attachment_store_local_file(active_conversation_id, filepath, &err);
 			if (att)
 			{
-				g_hash_table_add(chat_selected_attachment_ids, GINT_TO_POINTER((gint)att->id));
+				chat_panel_attach_file_id(att->id);
 				db_free_attachment_info(att);
 			}
 			else if (err)
@@ -1441,9 +1464,8 @@ static void on_add_url_activated(GtkMenuItem *item, gpointer user_data)
 			AIAttachmentInfo *att = ai_sidekick_attachment_store_url_sync(active_conversation_id, url_text, soup_session, &err);
 			if (att)
 			{
-				g_hash_table_add(chat_selected_attachment_ids, GINT_TO_POINTER((gint)att->id));
+				chat_panel_attach_file_id(att->id);
 				db_free_attachment_info(att);
-				update_chat_attachments_tooltip();
 				if (attachments_panel)
 				{
 					populate_attachments_list_box(attachments_dialog_list_box);
@@ -1635,12 +1657,8 @@ void chat_panel_send_message(const gchar *message)
 			current_viewer->append_user_message(user_id, norm_message, TRUE, timestamp);
 	}
 
-	/* Reset active attachment selection for next message */
-	if (chat_selected_attachment_ids)
-	{
-		g_hash_table_remove_all(chat_selected_attachment_ids);
-		update_chat_attachments_tooltip();
-	}
+	/* Keep attachment selection active for subsequent messages unless un-selected by user */
+	update_chat_attachments_tooltip();
 	if (attachments_panel)
 		gtk_widget_hide(attachments_panel);
 	if (selected_ids)
@@ -1891,6 +1909,33 @@ static GtkWidget *create_icon_button(const gchar *icon_name, const gchar *fallba
 	return btn;
 }
 
+static GtkWidget *create_attachments_button(void)
+{
+	GtkWidget *btn = gtk_button_new();
+	GtkWidget *att_overlay = gtk_overlay_new();
+	GtkWidget *content = NULL;
+
+	GtkIconTheme *icon_theme = gtk_icon_theme_get_default();
+	if (icon_theme && gtk_icon_theme_has_icon(icon_theme, "mail-attachment-symbolic"))
+		content = gtk_image_new_from_icon_name("mail-attachment-symbolic", GTK_ICON_SIZE_BUTTON);
+	else
+		content = gtk_label_new("@");
+
+	gtk_container_add(GTK_CONTAINER(att_overlay), content);
+
+	chat_btn_attachments_badge = gtk_label_new(NULL);
+	gtk_style_context_add_class(gtk_widget_get_style_context(chat_btn_attachments_badge), "ai-badge");
+	gtk_widget_set_halign(chat_btn_attachments_badge, GTK_ALIGN_END);
+	gtk_widget_set_valign(chat_btn_attachments_badge, GTK_ALIGN_START);
+	gtk_widget_set_no_show_all(chat_btn_attachments_badge, TRUE);
+	gtk_overlay_add_overlay(GTK_OVERLAY(att_overlay), chat_btn_attachments_badge);
+	gtk_overlay_set_overlay_pass_through(GTK_OVERLAY(att_overlay), chat_btn_attachments_badge, TRUE);
+
+	gtk_container_add(GTK_CONTAINER(btn), att_overlay);
+	gtk_widget_set_tooltip_text(btn, _("Attachments"));
+	return btn;
+}
+
 static gboolean on_chat_input_key_press(GtkWidget *widget, GdkEventKey *event, gpointer user_data)
 {
 	(void)widget;
@@ -1995,6 +2040,7 @@ static void chat_panel_load_active_conversation(void)
 		current_viewer->clear();
 
 	GList *messages = db_message_list_by_conversation(active_conversation_id);
+	gint64 last_user_msg_id = 0;
 	for (GList *iter = messages; iter != NULL; iter = iter->next)
 	{
 		AIMessageInfo *msg = (AIMessageInfo *)iter->data;
@@ -2005,6 +2051,7 @@ static void chat_panel_load_active_conversation(void)
 
 		if (msg->role == AI_ROLE_USER)
 		{
+			last_user_msg_id = msg->id;
 			gboolean is_q = (msg->status == AI_MESSAGE_STATUS_QUEUED);
 			if (current_viewer->append_user_message)
 				current_viewer->append_user_message(id_str, msg->content ? msg->content : "", is_q, ts_str);
@@ -2080,9 +2127,34 @@ static void chat_panel_load_active_conversation(void)
 	}
 	update_chat_model_button();
 
-	/* Clear pending attachment selections when switching active conversation */
+	/* Restore attachment selection for active conversation */
 	if (chat_selected_attachment_ids)
 		g_hash_table_remove_all(chat_selected_attachment_ids);
+	else
+		chat_selected_attachment_ids = g_hash_table_new(g_direct_hash, g_direct_equal);
+
+	if (last_user_msg_id > 0)
+	{
+		GList *att_ids = db_message_get_attachment_ids(last_user_msg_id);
+		for (GList *aiter = att_ids; aiter != NULL; aiter = aiter->next)
+		{
+			gint64 *aid_ptr = (gint64 *)aiter->data;
+			if (aid_ptr)
+				g_hash_table_add(chat_selected_attachment_ids, GINT_TO_POINTER((gint)*aid_ptr));
+		}
+		g_list_free_full(att_ids, g_free);
+	}
+
+	/* Also include any newly added uncommitted attachments in this conversation */
+	GList *conv_atts = db_attachment_list_by_conversation(active_conversation_id);
+	for (GList *citer = conv_atts; citer != NULL; citer = citer->next)
+	{
+		AIAttachmentInfo *ainfo = (AIAttachmentInfo *)citer->data;
+		if (ainfo && ainfo->message_id == 0)
+			g_hash_table_add(chat_selected_attachment_ids, GINT_TO_POINTER((gint)ainfo->id));
+	}
+	db_free_attachment_list(conv_atts);
+
 	update_chat_attachments_tooltip();
 	refresh_attachments_dialog_if_open();
 
@@ -3300,8 +3372,8 @@ GtkWidget *chat_panel_create(void)
 	g_signal_connect(chat_btn_add_file, "clicked", G_CALLBACK(on_add_file_clicked), NULL);
 	gtk_box_pack_start(GTK_BOX(cmd_row), chat_btn_add_file, FALSE, FALSE, 0);
 
-	/* A: 'Attachments' button (icon only with tooltip) */
-	chat_btn_attachments = create_icon_button("mail-attachment-symbolic", "@", _("Attachments"));
+	/* A: 'Attachments' button (icon only with tooltip and badge overlay) */
+	chat_btn_attachments = create_attachments_button();
 	gtk_widget_set_sensitive(chat_btn_attachments, TRUE);
 	g_signal_connect(chat_btn_attachments, "clicked", G_CALLBACK(on_attachments_clicked), NULL);
 	gtk_box_pack_start(GTK_BOX(cmd_row), chat_btn_attachments, FALSE, FALSE, 0);
@@ -3388,6 +3460,16 @@ GtkWidget *chat_panel_create(void)
 		"}\n"
 		".ai-attachment-handle-right:hover {\n"
 		"    background-color: alpha(@theme_selected_bg_color, 0.8);\n"
+		"}\n"
+		".ai-badge {\n"
+		"    background-color: @theme_selected_bg_color;\n"
+		"    color: white;\n"
+		"    font-size: 8px;\n"
+		"    font-weight: bold;\n"
+		"    border-radius: 6px;\n"
+		"    padding: 0 2px;\n"
+		"    min-width: 10px;\n"
+		"    min-height: 10px;\n"
 		"}\n";
 	gtk_css_provider_load_from_data(att_css_prov, att_css, -1, NULL);
 	gtk_style_context_add_provider_for_screen(gdk_screen_get_default(),
@@ -3492,6 +3574,7 @@ void chat_panel_cleanup(void)
 		hide_thoughts_chk = NULL;
 		chat_btn_add_file = NULL;
 		chat_btn_attachments = NULL;
+		chat_btn_attachments_badge = NULL;
 	}
 
 	if (attachments_panel)

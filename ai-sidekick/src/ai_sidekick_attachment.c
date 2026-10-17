@@ -183,7 +183,36 @@ AIAttachmentInfo *ai_sidekick_attachment_store_data(gint64 conversation_id,
 		return NULL;
 	}
 
-	/* 1. Duplicate detection: saved MD5 check */
+	/* 1. Duplicate check in active conversation: ignore new file and reuse existing */
+	GList *conv_matches = db_attachment_find_all_by_hash_and_conversation(hash, conversation_id);
+	for (GList *iter = conv_matches; iter != NULL; iter = iter->next)
+	{
+		AIAttachmentInfo *cand = (AIAttachmentInfo *)iter->data;
+		if (g_file_test(cand->stored_path, G_FILE_TEST_EXISTS))
+		{
+			GStatBuf st;
+			if (g_stat(cand->stored_path, &st) == 0 && (gsize)st.st_size == len)
+			{
+				GMappedFile *mf = g_mapped_file_new(cand->stored_path, FALSE, NULL);
+				if (mf)
+				{
+					const char *c = g_mapped_file_get_contents(mf);
+					if (memcmp(c, data, len) == 0)
+					{
+						g_mapped_file_unref(mf);
+						conv_matches = g_list_remove(conv_matches, cand);
+						db_free_attachment_list(conv_matches);
+						g_free(hash);
+						return cand;
+					}
+					g_mapped_file_unref(mf);
+				}
+			}
+		}
+	}
+	db_free_attachment_list(conv_matches);
+
+	/* 2. Cross-conversation storage deduplication */
 	AIAttachmentInfo *existing = db_attachment_find_by_hash(hash);
 	if (existing)
 	{
@@ -281,7 +310,24 @@ AIAttachmentInfo *ai_sidekick_attachment_store_local_file(gint64 conversation_id
 
 	gchar *original_filename = g_path_get_basename(source_path);
 
-	/* Check for duplicate via hash and content comparison */
+	/* 1. Duplicate check in active conversation: ignore new file and reuse existing */
+	GList *conv_matches = db_attachment_find_all_by_hash_and_conversation(hash, conversation_id);
+	for (GList *iter = conv_matches; iter != NULL; iter = iter->next)
+	{
+		AIAttachmentInfo *cand = (AIAttachmentInfo *)iter->data;
+		if (g_file_test(cand->stored_path, G_FILE_TEST_EXISTS) &&
+		    ai_sidekick_attachment_files_identical(source_path, cand->stored_path))
+		{
+			conv_matches = g_list_remove(conv_matches, cand);
+			db_free_attachment_list(conv_matches);
+			g_free(original_filename);
+			g_free(hash);
+			return cand;
+		}
+	}
+	db_free_attachment_list(conv_matches);
+
+	/* 2. Cross-conversation storage deduplication */
 	AIAttachmentInfo *existing = db_attachment_find_by_hash(hash);
 	if (existing)
 	{

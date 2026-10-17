@@ -32,6 +32,7 @@ GtkWidget *chat_panel_get_widget(void);
 /* Message operations */
 void chat_panel_append_message(const gchar *text, const gchar *tag_name);
 void chat_panel_send_message(const gchar *message);
+void chat_panel_attach_file_id(gint64 attachment_id);
 
 /* Model selection */
 const gchar *chat_panel_get_active_model(void);

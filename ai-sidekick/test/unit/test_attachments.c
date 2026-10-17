@@ -102,15 +102,29 @@ int main(void)
 	assert_true(att2->id > att1->id, "Attachment 2 received distinct ID");
 	assert_true(g_strcmp0(att2->stored_path, att1->stored_path) != 0, "Distinct files stored at distinct paths");
 
-	/* 4. Duplicate Detection (Requirement 7) */
-	g_print("\n4. Testing Duplicate Detection & Reference/Alias Reuse (Requirement 7)...\n");
+	/* 4. Duplicate Detection (ignoring duplicate in same conversation, reusing existing) */
+	g_print("\n4. Testing Duplicate Detection & Reusing Existing Attachment in Conversation...\n");
 	/* Ingest file1_dup_path which has identical content to file1 */
 	AIAttachmentInfo *att1_dup = ai_sidekick_attachment_store_local_file(conv_id, file1_dup_path, &err);
 	assert_true(att1_dup != NULL && err == NULL, "Ingested algo_copy.py with identical content");
+	assert_true(att1_dup->id == att1->id, "Duplicate ignored: existing attachment ID returned");
 	assert_true(g_strcmp0(att1_dup->file_hash, att1->file_hash) == 0, "MD5 hashes match");
-	assert_true(g_strcmp0(att1_dup->stored_path, att1->stored_path) == 0, "Existing stored_path reused as alias/reference");
+	assert_true(g_strcmp0(att1_dup->stored_path, att1->stored_path) == 0, "Existing stored_path retained");
 
-	/* Verify only 2 physical files exist in test_storage_dir despite 3 attachments */
+	/* Ingest file1_path again to verify exact same file is also ignored and reuses existing */
+	AIAttachmentInfo *att1_again = ai_sidekick_attachment_store_local_file(conv_id, file1_path, &err);
+	assert_true(att1_again != NULL && err == NULL, "Ingested file1_path again");
+	assert_true(att1_again->id == att1->id, "Exact same file ignored: existing attachment ID returned");
+	db_free_attachment_info(att1_again);
+
+	/* Cross-conversation storage deduplication: add identical file to conversation 2 */
+	gint64 conv_id_2 = db_conversation_create("Conversation 2");
+	AIAttachmentInfo *att_conv2 = ai_sidekick_attachment_store_local_file(conv_id_2, file1_dup_path, &err);
+	assert_true(att_conv2 != NULL && err == NULL, "Ingested file into conversation 2");
+	assert_true(att_conv2->id != att1->id, "New attachment ID created for distinct conversation");
+	assert_true(g_strcmp0(att_conv2->stored_path, att1->stored_path) == 0, "Existing stored_path reused as alias across conversations");
+
+	/* Verify only 2 physical files exist in test_storage_dir despite attachments across conversations */
 	GDir *dir = g_dir_open(test_storage_dir, 0, NULL);
 	guint stored_file_count = 0;
 	while (g_dir_read_name(dir) != NULL)
@@ -121,7 +135,7 @@ int main(void)
 	/* 5. Listing Attachments by Conversation & Status */
 	g_print("\n5. Testing Conversation Attachment Listing...\n");
 	GList *conv_atts = db_attachment_list_by_conversation(conv_id);
-	assert_true(g_list_length(conv_atts) == 3, "Found 3 attachments in conversation");
+	assert_true(g_list_length(conv_atts) == 2, "Found 2 attachments in conversation 1 (duplicate not added)");
 	db_free_attachment_list(conv_atts);
 
 	/* 6. Message Commitment & Deletion Constraints (Requirement 5) */
@@ -159,13 +173,14 @@ int main(void)
 	            "Error code is AI_ATTACHMENT_ERROR_USED_CANNOT_DELETE");
 	g_clear_error(&del_err);
 
-	/* Delete pending att1_dup (which shares stored_path with att1): */
+	/* Delete pending att_conv2 (which shares stored_path with att1): */
 	/* Since att1 still references stored_path, physical file must NOT be deleted! */
 	gchar *shared_path = g_strdup(att1->stored_path);
-	gboolean del_pending_ok = ai_sidekick_attachment_delete(att1_dup->id, &del_err);
-	assert_true(del_pending_ok && del_err == NULL, "Deleted pending attachment att1_dup");
+	gboolean del_pending_ok = ai_sidekick_attachment_delete(att_conv2->id, &del_err);
+	assert_true(del_pending_ok && del_err == NULL, "Deleted pending attachment att_conv2");
 	assert_true(g_file_test(shared_path, G_FILE_TEST_EXISTS),
 	            "Shared physical file preserved because att1 still references it");
+	db_free_attachment_info(att_conv2);
 
 	/* Now delete pending att2 (which does not share its path with anything else): */
 	/* Its physical file MUST be unlinked from storage! */

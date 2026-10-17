@@ -209,6 +209,8 @@ gint64 db_attachment_add(gint64 conversation_id, const gchar *original_filename,
 	const gchar *source_type);
 AIAttachmentInfo *db_attachment_get(gint64 id);
 AIAttachmentInfo *db_attachment_find_by_hash(const gchar *hash);
+AIAttachmentInfo *db_attachment_find_by_hash_and_conversation(const gchar *hash, gint64 conversation_id);
+GList *db_attachment_find_all_by_hash_and_conversation(const gchar *hash, gint64 conversation_id);
 GList *db_attachment_list_by_conversation(gint64 conversation_id);
 GList *db_attachment_list_by_message(gint64 message_id);
 gboolean db_attachment_commit_to_message(gint64 id, gint64 message_id);

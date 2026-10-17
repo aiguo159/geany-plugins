@@ -2081,6 +2081,81 @@ AIAttachmentInfo *db_attachment_find_by_hash(const gchar *hash)
 	return info;
 }
 
+AIAttachmentInfo *db_attachment_find_by_hash_and_conversation(const gchar *hash, gint64 conversation_id)
+{
+	if (!db_handle && !db_init())
+		return NULL;
+	if (!hash || !*hash || conversation_id <= 0)
+		return NULL;
+
+	const char *sql =
+		"SELECT id, conversation_id, message_id, original_filename, stored_path, "
+		"       file_size, mime_type, file_hash, source_type, created_at "
+		"FROM attachments WHERE file_hash = ? AND conversation_id = ? ORDER BY id ASC LIMIT 1;";
+	sqlite3_stmt *stmt = NULL;
+	AIAttachmentInfo *info = NULL;
+
+	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		sqlite3_bind_text(stmt, 1, hash, -1, SQLITE_STATIC);
+		sqlite3_bind_int64(stmt, 2, conversation_id);
+		if (sqlite3_step(stmt) == SQLITE_ROW)
+		{
+			info = g_new0(AIAttachmentInfo, 1);
+			info->id = sqlite3_column_int64(stmt, 0);
+			info->conversation_id = sqlite3_column_int64(stmt, 1);
+			info->message_id = sqlite3_column_int64(stmt, 2);
+			info->original_filename = g_strdup((const gchar *)sqlite3_column_text(stmt, 3));
+			info->stored_path = g_strdup((const gchar *)sqlite3_column_text(stmt, 4));
+			info->file_size = sqlite3_column_int64(stmt, 5);
+			info->mime_type = g_strdup((const gchar *)sqlite3_column_text(stmt, 6));
+			info->file_hash = g_strdup((const gchar *)sqlite3_column_text(stmt, 7));
+			info->source_type = g_strdup((const gchar *)sqlite3_column_text(stmt, 8));
+			info->created_at = sqlite3_column_int64(stmt, 9);
+		}
+		sqlite3_finalize(stmt);
+	}
+	return info;
+}
+
+GList *db_attachment_find_all_by_hash_and_conversation(const gchar *hash, gint64 conversation_id)
+{
+	if (!db_handle && !db_init())
+		return NULL;
+	if (!hash || !*hash || conversation_id <= 0)
+		return NULL;
+
+	const char *sql =
+		"SELECT id, conversation_id, message_id, original_filename, stored_path, "
+		"       file_size, mime_type, file_hash, source_type, created_at "
+		"FROM attachments WHERE file_hash = ? AND conversation_id = ? ORDER BY id ASC;";
+	sqlite3_stmt *stmt = NULL;
+	GList *list = NULL;
+
+	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		sqlite3_bind_text(stmt, 1, hash, -1, SQLITE_STATIC);
+		sqlite3_bind_int64(stmt, 2, conversation_id);
+		while (sqlite3_step(stmt) == SQLITE_ROW)
+		{
+			AIAttachmentInfo *info = g_new0(AIAttachmentInfo, 1);
+			info->id = sqlite3_column_int64(stmt, 0);
+			info->conversation_id = sqlite3_column_int64(stmt, 1);
+			info->message_id = sqlite3_column_int64(stmt, 2);
+			info->original_filename = g_strdup((const gchar *)sqlite3_column_text(stmt, 3));
+			info->stored_path = g_strdup((const gchar *)sqlite3_column_text(stmt, 4));
+			info->file_size = sqlite3_column_int64(stmt, 5);
+			info->mime_type = g_strdup((const gchar *)sqlite3_column_text(stmt, 6));
+			info->file_hash = g_strdup((const gchar *)sqlite3_column_text(stmt, 7));
+			info->source_type = g_strdup((const gchar *)sqlite3_column_text(stmt, 8));
+			info->created_at = sqlite3_column_int64(stmt, 9);
+			list = g_list_append(list, info);
+		}
+		sqlite3_finalize(stmt);
+	}
+	return list;
+}
+
 GList *db_attachment_list_by_conversation(gint64 conversation_id)
 {
 	if (!db_handle && !db_init())
