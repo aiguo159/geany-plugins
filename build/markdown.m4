@@ -22,11 +22,15 @@ AC_DEFUN([_CHECK_LIBMARKDOWN],
 AC_DEFUN([GP_CHECK_MARKDOWN],
 [
     GP_ARG_DISABLE([markdown], [auto])
+    dnl The bundled Peg-Markdown is the default (also if libmarkdown is
+    dnl installed): only it renders fenced code blocks and has the source
+    dnl lines the preview's scroll sync uses.  --disable-peg-markdown uses
+    dnl libmarkdown (Discount), auto uses it if installed.
     AC_ARG_ENABLE([peg-markdown],
-                  [AS_HELP_STRING([--enable-peg-markdown],
-                                  [Whether to use Peg-Markdown library [[default=auto]]])],
+                  [AS_HELP_STRING([--disable-peg-markdown],
+                                  [Use the libmarkdown (Discount) library instead of the bundled Peg-Markdown [[default=no]]])],
                   [enable_peg_markdown=$enableval],
-                  [enable_peg_markdown=auto])
+                  [enable_peg_markdown=yes])
 
     dnl check which markdown library to use
     AS_IF([test "x$enable_markdown" != xno &&
