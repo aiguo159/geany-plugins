@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "markdown_peg.h"
+#include "utility_functions.h"	/* in_list_item */
 
 #define TABSTOP 4
 
@@ -107,10 +108,22 @@ static void print_tree(element * elt, int indent) {
     }
 }
 
+/* advance_line - line number following the text 'str' that starts on 'line'
+ * (0 stays 0, meaning unknown). */
+static int advance_line(int line, const char *str) {
+	if (line <= 0 || str == NULL)
+		return line;
+	for (; *str != '\0'; str++)
+		if (*str == '\n' || (*str == '\r' && str[1] != '\n'))
+			line++;
+	return line;
+}
+
 /* process_raw_blocks - traverses an element list, replacing any RAW elements with
  * the result of parsing them as markdown text, and recursing into the children
  * of parent elements.  The result should be a tree of elements without any RAWs. */
-static element * process_raw_blocks(element *input, int extensions, element *references, element *notes) {
+static element * process_raw_blocks(element *input, int extensions, element *references, element *notes,
+                                    int parent_key) {
     element *current = NULL;
     element *last_child = NULL;
     char *contents;
@@ -118,23 +131,40 @@ static element * process_raw_blocks(element *input, int extensions, element *ref
 
     while (current != NULL) {
         if (current->key == RAW) {
+			/* Source line of the first line of the raw text (0 if unknown).
+			 * The raw text keeps the line structure of the source, so the
+			 * blocks parsed from it can be given their source lines. */
+			int line = current->line;
             /* \001 is used to indicate boundaries between nested lists when there
              * is no blank line.  We split the string by \001 and parse
              * each chunk separately. */
+			/* The grammar tells tight list items from other blocks (see
+			 * Para); ListLoose ends the text of its items with "\n\n" */
+			in_list_item = parent_key == LISTITEM &&
+				!g_str_has_suffix(current->contents.str, "\n\n");
             contents = strtok(current->contents.str, "\001");
             current->key = LIST;
-            current->children = parse_markdown(contents, extensions, references, notes);
+			current->children = parse_markdown_at_line(contents, extensions, references, notes, line);
+			line = advance_line(line, contents);
             last_child = current->children;
             while ((contents = strtok(NULL, "\001"))) {
+				element *more = parse_markdown_at_line(contents, extensions, references, notes, line);
+				line = advance_line(line, contents);
+				if (last_child == NULL) {
+					current->children = last_child = more;
+					continue;
+				}
                 while (last_child->next != NULL)
                     last_child = last_child->next;
-                last_child->next = parse_markdown(contents, extensions, references, notes);
+				last_child->next = more;
             }
+			in_list_item = 0;
             free(current->contents.str);
             current->contents.str = NULL;
         }
         if (current->children != NULL)
-            current->children = process_raw_blocks(current->children, extensions, references, notes);
+            current->children = process_raw_blocks(current->children, extensions, references, notes,
+                                                   current->key);
         current = current->next;
     }
     return input;
@@ -156,7 +186,7 @@ GString * markdown_to_g_string(char *text, int extensions, int output_format) {
     notes = parse_notes(formatted_text->str, extensions, references);
     result = parse_markdown(formatted_text->str, extensions, references, notes);
 
-    result = process_raw_blocks(result, extensions, references, notes);
+    result = process_raw_blocks(result, extensions, references, notes, 0);
 
     g_string_free(formatted_text, TRUE);
 

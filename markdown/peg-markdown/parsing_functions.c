@@ -11,6 +11,7 @@ extern int yyparsefrom(yyrule);
 extern int yy_References();
 extern int yy_Notes();
 extern int yy_Doc();
+extern void yy_reset_input(void);
 
 #include "utility_functions.h"
 #include "parsing_functions.h"
@@ -76,6 +77,10 @@ element * parse_references(char *string, int extensions) {
 
     oldcharbuf = charbuf;
     charbuf = string;
+	/* Labels are parsed as inlines, which look up references: not in the
+	 * list of the previous document, which has been freed */
+	references = NULL;
+	yy_reset_input();
     yyparsefrom(yy_References);    /* first pass, just to collect references */
     charbuf = oldcharbuf;
 
@@ -92,6 +97,7 @@ element * parse_notes(char *string, int extensions, element *reference_list) {
         references = reference_list;
         oldcharbuf = charbuf;
         charbuf = string;
+		yy_reset_input();
         yyparsefrom(yy_Notes);     /* second pass for notes */
         charbuf = oldcharbuf;
     }
@@ -99,19 +105,31 @@ element * parse_notes(char *string, int extensions, element *reference_list) {
     return notes;
 }
 
-element * parse_markdown(char *string, int extensions, element *reference_list, element *note_list) {
+/* parse_markdown_at_line - parse 'string' as a sequence of blocks.  Block
+ * elements get the source line they start on, counting the first line of
+ * 'string' as 'first_line' (no lines are assigned if first_line <= 0). */
+element * parse_markdown_at_line(char *string, int extensions, element *reference_list,
+                                 element *note_list, int first_line) {
 
     char *oldcharbuf;
     syntax_extensions = extensions;
     references = reference_list;
     notes = note_list;
+	parse_result = NULL;
 
     oldcharbuf = charbuf;
     charbuf = string;
 
+	yy_reset_input();
+	md_pos_marks_begin();
     yyparsefrom(yy_Doc);
+	md_pos_marks_end(string, first_line);
 
     charbuf = oldcharbuf;          /* restore charbuf to original value */
     return parse_result;
 
+}
+
+element * parse_markdown(char *string, int extensions, element *reference_list, element *note_list) {
+	return parse_markdown_at_line(string, extensions, reference_list, note_list, 1);
 }

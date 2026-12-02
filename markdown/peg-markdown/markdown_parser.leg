@@ -41,7 +41,8 @@
 {                                                    \
     int yyc;                                         \
     if (charbuf && *charbuf != '\0') {               \
-        yyc= *charbuf++;                             \
+        /* unsigned: byte 0xFF must not read as EOF */ \
+        yyc= (unsigned char) *charbuf++;             \
     } else {                                         \
         yyc= EOF;                                    \
     }                                                \
@@ -49,6 +50,17 @@
 }
 
 #define YY_RULE(T)	T
+
+/* Source line tracking.  MARK_POS is used as a semantic predicate at the
+ * start of a block: it schedules a thunk carrying the current input offset.
+ * Thunks run in document order together with the other actions once the
+ * parse succeeds, and thunks of abandoned alternatives are discarded, so the
+ * offsets form a stack that is popped by md_assign_pos() in the action that
+ * builds the block's element.  Blocks get two marks, at their start and at
+ * their end. */
+struct _yycontext;
+static void yy_mark_pos(struct _yycontext *ctx, char *yytext, int yyleng);
+#define MARK_POS (yyDo(ctx, yy_mark_pos, ctx->pos, 0), 1)
 
 
 /**********************************************************************
@@ -59,10 +71,10 @@
 
 %}
 
-Doc =       BOM? a:StartList ( Block { a = cons($$, a); } )*
+Doc =       BOM? a:StartList ( Block { md_assign_pos($$); a = cons($$, a); } )*
             { parse_result = reverse(a); }
 
-Block =     BlankLine*
+Block =     BlankLine* &{ MARK_POS }
             ( BlockQuote
             | FencedCodeBlock
             | Verbatim
@@ -76,9 +88,16 @@ Block =     BlankLine*
             | StyleBlock
             | Para
             | Plain )
+            &{ MARK_POS }
 
-Para =      NonindentSpace a:Inlines ( BlankLine+ | Newline )
+Para =      NonindentSpace a:Inlines ( BlankLine+ | Newline | &{ !in_list_item } &ParaInterrupt )
             { $$ = a; $$->key = PARA; }
+
+# Lines that end a paragraph without a blank line in between.  In tight list
+# items the text before such a line stays Plain.
+# (Bullet and Enumerator allow up to 3 spaces before them themselves: a
+# bullet indented further continues the paragraph.)
+ParaInterrupt = Bullet | Enumerator | NonindentSpace ( "```" | ">" | "#" | "<table" )
 
 Plain =     a:Inlines
             { $$ = a; $$->key = PLAIN; }
@@ -170,28 +189,34 @@ ListLoose = a:StartList
               } )+
             { $$ = mk_list(LIST, a); }
 
-ListItem =  ( Bullet | Enumerator )
+ListItem =  &{ MARK_POS }
+            ( Bullet | Enumerator )
             a:StartList
             ListBlock { a = cons($$, a); }
             ( ListContinuationBlock { a = cons($$, a); } )*
+            &{ MARK_POS }
             {  element *raw;
                raw = mk_str_from_list(a, false);
                raw->key = RAW;
                $$ = mk_element(LISTITEM);
+               md_assign_pos($$);
                $$->children = raw;
             }
 
 ListItemTight =
+            &{ MARK_POS }
             ( Bullet | Enumerator )
             a:StartList
             ListBlock { a = cons($$, a); }
             ( !BlankLine
               ListContinuationBlock { a = cons($$, a); } )*
             !ListContinuationBlock
+            &{ MARK_POS }
             {  element *raw;
                raw = mk_str_from_list(a, false);
                raw->key = RAW;
                $$ = mk_element(LISTITEM);
+               md_assign_pos($$);
                $$->children = raw;
             }
 
@@ -426,7 +451,7 @@ StyleBlock =    < InStyleTags >
                 }
 
 Inlines  =  a:StartList ( !Endline Inline { a = cons($$, a); }
-                        | c:Endline &Inline !( NonindentSpace ( "```" | Bullet | Enumerator | ">" | "#" ) ) { a = cons(c, a); } )+ Endline?
+                        | c:Endline &Inline !ParaInterrupt { a = cons(c, a); } )+ Endline?
             { $$ = mk_list(LIST, a); }
 
 Inline  = Str
@@ -688,7 +713,8 @@ Line =  RawLine
         { $$ = mk_str(yytext); }
 RawLine = ( < (!'\r' !'\n' .)* Newline > | < .+ > Eof )
 
-SkipBlock = HtmlBlock
+# Not HtmlBlock: its action would copy the block, which is not used here
+SkipBlock = ( HtmlBlockInTags | HtmlComment | HtmlBlockSelfClosing ) BlankLine+
           | ( !'#' !SetextBottom1 !SetextBottom2 !BlankLine RawLine )+ BlankLine*
           | BlankLine+
           | RawLine
@@ -785,4 +811,18 @@ RawNoteBlock =  a:StartList
 
 %%
 
+static void yy_mark_pos(yycontext *ctx, char *yytext, int yyleng)
+{
+	(void) ctx;
+	(void) yytext;
+	md_push_pos_mark(yyleng);   /* yyleng holds the offset, see MARK_POS */
+}
 
+/* Drop input that a previous parse read ahead but did not consume, so that
+ * input offsets seen by the next parse start at 0 on its own string. */
+void yy_reset_input(void)
+{
+	yyctx->pos = yyctx->limit = 0;
+	yyctx->begin = yyctx->end = 0;
+	yyctx->thunkpos = 0;
+}

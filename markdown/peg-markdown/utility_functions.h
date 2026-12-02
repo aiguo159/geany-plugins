@@ -29,6 +29,7 @@ extern element *references;    /* List of link references found. */
 extern element *notes;         /* List of footnotes found. */
 extern element *parse_result;  /* Results of parse. */
 extern int syntax_extensions;  /* Syntax extensions selected. */
+extern int in_list_item;       /* Parsing the content of a tight list item. */
 
 /**********************************************************************
 
@@ -60,6 +61,19 @@ bool extension(int ext);
 
 /* match_inlines - returns true if inline lists match (case-insensitive...) */
 bool match_inlines(element *l1, element *l2);
+
+/* Source line tracking (see MARK_POS in markdown_parser.leg).
+ * md_pos_marks_begin - reset the mark stack before a parse.
+ * md_push_pos_mark - push the input offset where a block starts.
+ * md_assign_pos - pop the innermost two marks (the block's end, then its
+ *   start) and record them for elt.
+ * md_pos_marks_end - convert the recorded offsets into line numbers of
+ *   'text' (the string that was parsed), counting from 'first_line'.
+ *   Nothing is assigned when first_line <= 0. */
+void md_pos_marks_begin(void);
+void md_push_pos_mark(int offset);
+void md_assign_pos(element *elt);
+void md_pos_marks_end(const char *text, int first_line);
 
 /* find_reference - return true if link found in references matching label.
  * 'link' is modified with the matching url and title. */

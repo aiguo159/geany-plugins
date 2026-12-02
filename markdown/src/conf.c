@@ -863,6 +863,8 @@ GtkWidget *markdown_config_gui(MarkdownConfig *conf, GtkDialog *dialog)
 
     wid = gtk_entry_new();
     conf->priv->widgets.mathjax_url_entry = wid;
+    gtk_widget_set_tooltip_text(wid,
+      _("Used only if the template does not load MathJax itself (the default template does)."));
     if (mathjax_url && mathjax_url[0]) {
       gtk_entry_set_text(GTK_ENTRY(wid), mathjax_url);
     }

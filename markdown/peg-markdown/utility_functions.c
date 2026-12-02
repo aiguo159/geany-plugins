@@ -61,6 +61,7 @@ element *references = NULL;    /* List of link references found. */
 element *notes = NULL;         /* List of footnotes found. */
 element *parse_result;  /* Results of parse. */
 int syntax_extensions;  /* Syntax extensions selected. */
+int in_list_item;       /* Parsing the content of a tight list item. */
 
 /**********************************************************************
 
@@ -77,6 +78,8 @@ element * mk_element(int key) {
     result->children = NULL;
     result->next = NULL;
     result->contents.str = NULL;
+	result->line = 0;
+	result->line_end = 0;
     return result;
 }
 
@@ -121,6 +124,99 @@ element * mk_link(element *label, char *url, char *title) {
     result->contents.link->url = strdup(url);
     result->contents.link->title = strdup(title);
     return result;
+}
+
+/**********************************************************************
+
+  Source line tracking
+
+ ***********************************************************************/
+
+typedef struct {
+	element *elt;
+	int offset;       /* where the block starts */
+	int end_offset;   /* where the block ends (including trailing blank lines) */
+} pos_record;
+
+static GArray *pos_marks = NULL;     /* stack of int offsets */
+static GArray *pos_records = NULL;   /* pos_record, filled by md_assign_pos() */
+
+void md_pos_marks_begin(void) {
+	if (pos_marks == NULL) {
+		pos_marks = g_array_new(FALSE, FALSE, sizeof(int));
+		pos_records = g_array_new(FALSE, FALSE, sizeof(pos_record));
+	}
+	g_array_set_size(pos_marks, 0);
+	g_array_set_size(pos_records, 0);
+}
+
+void md_push_pos_mark(int offset) {
+	if (pos_marks != NULL)
+		g_array_append_val(pos_marks, offset);
+}
+
+static int pop_pos_mark(void) {
+	int offset;
+	if (pos_marks == NULL || pos_marks->len == 0)
+		return -1;
+	offset = g_array_index(pos_marks, int, pos_marks->len - 1);
+	g_array_set_size(pos_marks, pos_marks->len - 1);
+	return offset;
+}
+
+void md_assign_pos(element *elt) {
+	pos_record rec;
+	rec.end_offset = pop_pos_mark();
+	rec.offset = pop_pos_mark();
+	rec.elt = elt;
+	if (elt != NULL && rec.offset >= 0 && rec.end_offset >= rec.offset)
+		g_array_append_val(pos_records, rec);
+}
+
+/* line_of - line number of text[offset], given that text[pos] (pos <= offset)
+ * is on line 'line'. */
+static int line_of(const char *text, int pos, int line, int offset) {
+	for (; pos < offset && text[pos] != '\0'; pos++) {
+		if (text[pos] == '\n' || (text[pos] == '\r' && text[pos + 1] != '\n'))
+			line++;
+	}
+	return line;
+}
+
+static gint compare_pos_records(gconstpointer a, gconstpointer b) {
+	return ((const pos_record *) a)->offset - ((const pos_record *) b)->offset;
+}
+
+void md_pos_marks_end(const char *text, int first_line) {
+	guint i;
+	int line, offset;
+
+	if (pos_records == NULL)
+		return;
+	if (first_line > 0 && text != NULL) {
+		int len = strlen(text);
+		/* Walk the text once, in offset order */
+		g_array_sort(pos_records, compare_pos_records);
+		line = first_line;
+		offset = 0;
+		for (i = 0; i < pos_records->len; i++) {
+			pos_record *rec = &g_array_index(pos_records, pos_record, i);
+			int end = MIN(rec->end_offset, len);
+			line = line_of(text, offset, line, rec->offset);
+			offset = MIN(rec->offset, len);
+			rec->elt->line = line;
+			/* The block ends on its last non-blank character */
+			while (end > offset && g_ascii_isspace(text[end - 1]))
+				end--;
+			rec->elt->line_end = (end > offset) ? line_of(text, offset, line, end - 1) : line;
+			/* Nested content (list items, block quotes) is kept as RAW text
+			 * that is parsed later, starting at the line of its parent. */
+			if (rec->elt->children != NULL && rec->elt->children->key == RAW)
+				rec->elt->children->line = line;
+		}
+	}
+	g_array_set_size(pos_marks, 0);
+	g_array_set_size(pos_records, 0);
 }
 
 /* extension = returns true if extension is selected */

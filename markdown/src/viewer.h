@@ -24,6 +24,7 @@
 
 #include <gtk/gtk.h>
 #include <webkit2/webkit2.h>
+#include <geanyplugin.h>
 
 G_BEGIN_DECLS
 
@@ -53,16 +54,17 @@ struct _MarkdownViewerClass
 
 GType markdown_viewer_get_type(void);
 GtkWidget *markdown_viewer_new(MarkdownConfig *conf);
-void markdown_viewer_set_markdown(MarkdownViewer *self, const gchar *text,
-  const gchar *encoding);
+void markdown_viewer_set_markdown(MarkdownViewer *self, const gchar *text);
 void markdown_viewer_queue_update(MarkdownViewer *self);
-gchar *markdown_viewer_get_html(MarkdownViewer *self);
 gchar *markdown_viewer_get_html_ex(MarkdownViewer *self, gboolean with_markers);
 
-/* Scroll synchronization */
-void markdown_viewer_enable_scroll_sync(MarkdownViewer *self, GeanyEditor *editor);
-void markdown_viewer_disable_scroll_sync(MarkdownViewer *self);
-void markdown_viewer_sync_to_line(MarkdownViewer *self, gint line_number);
+/* Document shown in the preview */
+void markdown_viewer_set_document(MarkdownViewer *self, GeanyDocument *doc);
+GeanyDocument *markdown_viewer_get_document(MarkdownViewer *self);
+
+/* Scroll synchronization: the editor of the shown document scrolled or its
+ * caret moved */
+void markdown_viewer_editor_moved(MarkdownViewer *self, gboolean caret_moved);
 
 G_END_DECLS
 

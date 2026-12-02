@@ -107,6 +107,22 @@ Substitution String           Description
                               notation.
 ============================  ================================================
 
+When the Markdown text changes, the preview replaces the content of the page
+instead of loading the template again.  Scripts of the template that process
+the content (e.g. syntax highlighting) would not see the new content, so a
+template with scripts other than MathJax's is loaded again for every change,
+unless it handles the ``geany-markdown-update`` event, which is dispatched on
+the document (it does not bubble to ``window``) after the content was replaced
+(``event.detail`` is the element holding the content).  The handler comes in
+addition to processing the content when the page loads::
+
+    document.addEventListener('geany-markdown-update', function (event) {
+      hljs.highlightAll();
+    });
+
+The MathJax URL of the preferences is only used if the template does not load
+MathJax itself (the default template does).
+
 The default template file (at the time of writing) contains the following
 HTML code::
 

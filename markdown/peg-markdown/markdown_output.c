@@ -152,6 +152,41 @@ static bool next_is_index(element *elt) {
     return (elt && elt->next && elt->next->key == INDEX);
 }
 
+/* print_html_line_attr - print a data-line attribute holding the source line
+ * of a block element, when EXT_SOURCE_LINES is enabled.  The preview uses
+ * these attributes to synchronize its scroll position with the editor. */
+static void print_html_line_attr(GString *out, element *elt) {
+	if ((extensions & EXT_SOURCE_LINES) && elt->line > 0) {
+		g_string_append_printf(out, " data-line=\"%d\"", elt->line);
+		if (elt->line_end > elt->line)
+			g_string_append_printf(out, " data-line-end=\"%d\"", elt->line_end);
+	}
+}
+
+/* print_html_block_with_line - print a raw HTML block, adding a data-line
+ * attribute to its first tag (unless it already has one). */
+static void print_html_block_with_line(GString *out, element *elt) {
+	const char *html = elt->contents.str;
+	const char *name_end, *tag_end;
+
+	if (!(extensions & EXT_SOURCE_LINES) || elt->line <= 0 ||
+		html[0] != '<' || !g_ascii_isalpha(html[1])) {
+		g_string_append(out, html);
+		return;
+	}
+	name_end = html + 1;
+	while (g_ascii_isalnum(*name_end))
+		name_end++;
+	tag_end = strchr(name_end, '>');
+	if (tag_end == NULL || g_strstr_len(name_end, tag_end - name_end, "data-line=") != NULL) {
+		g_string_append(out, html);
+		return;
+	}
+	g_string_append_len(out, html, name_end - html);
+	print_html_line_attr(out, elt);
+	g_string_append(out, name_end);
+}
+
 /* print_html_element_list - print a list of elements as HTML */
 static void print_html_element_list(GString *out, element *list, bool obfuscate) {
     while (list != NULL) {
@@ -268,7 +303,9 @@ static void print_html_element(GString *out, element *elt, bool obfuscate) {
     case H1: case H2: case H3: case H4: case H5: case H6:
         lev = elt->key - H1 + 1;  /* assumes H1 ... H6 are in order */
         pad(out, 2);
-        g_string_append_printf(out, "<h%1d>", lev);
+		g_string_append_printf(out, "<h%1d", lev);
+		print_html_line_attr(out, elt);
+		g_string_append_c(out, '>');
         print_html_element_list(out, elt->children, obfuscate);
         g_string_append_printf(out, "</h%1d>", lev);
         padded = 0;
@@ -280,31 +317,39 @@ static void print_html_element(GString *out, element *elt, bool obfuscate) {
         break;
     case PARA:
         pad(out, 2);
-        g_string_append_printf(out, "<p>");
+		g_string_append_printf(out, "<p");
+		print_html_line_attr(out, elt);
+		g_string_append_c(out, '>');
         print_html_element_list(out, elt->children, obfuscate);
         g_string_append_printf(out, "</p>");
         padded = 0;
         break;
     case HRULE:
         pad(out, 2);
-        g_string_append_printf(out, "<hr />");
+		g_string_append_printf(out, "<hr");
+		print_html_line_attr(out, elt);
+		g_string_append_printf(out, " />");
         padded = 0;
         break;
     case HTMLBLOCK:
         pad(out, 2);
-        g_string_append_printf(out, "%s", elt->contents.str);
+		print_html_block_with_line(out, elt);
         padded = 0;
         break;
     case VERBATIM:
         pad(out, 2);
-        g_string_append_printf(out, "%s", "<pre><code>");
+		g_string_append_printf(out, "<pre");
+		print_html_line_attr(out, elt);
+		g_string_append_printf(out, "><code>");
         print_html_string(out, elt->contents.str, obfuscate);
         g_string_append_printf(out, "%s", "</code></pre>");
         padded = 0;
         break;
     case BULLETLIST:
         pad(out, 2);
-        g_string_append_printf(out, "%s", "<ul>");
+		g_string_append_printf(out, "<ul");
+		print_html_line_attr(out, elt);
+		g_string_append_c(out, '>');
         padded = 0;
         print_html_element_list(out, elt->children, obfuscate);
         pad(out, 1);
@@ -313,7 +358,9 @@ static void print_html_element(GString *out, element *elt, bool obfuscate) {
         break;
     case ORDEREDLIST:
         pad(out, 2);
-        g_string_append_printf(out, "%s", "<ol>");
+		g_string_append_printf(out, "<ol");
+		print_html_line_attr(out, elt);
+		g_string_append_c(out, '>');
         padded = 0;
         print_html_element_list(out, elt->children, obfuscate);
         pad(out, 1);
@@ -322,7 +369,9 @@ static void print_html_element(GString *out, element *elt, bool obfuscate) {
         break;
     case LISTITEM:
         pad(out, 1);
-        g_string_append_printf(out, "<li>");
+		g_string_append_printf(out, "<li");
+		print_html_line_attr(out, elt);
+		g_string_append_c(out, '>');
         padded = 2;
         print_html_element_list(out, elt->children, obfuscate);
         g_string_append_printf(out, "</li>");
@@ -330,7 +379,9 @@ static void print_html_element(GString *out, element *elt, bool obfuscate) {
         break;
     case BLOCKQUOTE:
         pad(out, 2);
-        g_string_append_printf(out, "<blockquote>\n");
+		g_string_append_printf(out, "<blockquote");
+		print_html_line_attr(out, elt);
+		g_string_append_printf(out, ">\n");
         padded = 2;
         print_html_element_list(out, elt->children, obfuscate);
         pad(out, 1);

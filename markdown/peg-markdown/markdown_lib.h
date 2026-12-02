@@ -9,7 +9,8 @@ enum markdown_extensions {
     EXT_SMART            = 0x01,
     EXT_NOTES            = 0x02,
     EXT_FILTER_HTML      = 0x04,
-    EXT_FILTER_STYLES    = 0x08
+	EXT_FILTER_STYLES    = 0x08,
+	EXT_SOURCE_LINES     = 0x10   /* emit data-line="N" on block elements (HTML only) */
 };
 
 enum markdown_formats {

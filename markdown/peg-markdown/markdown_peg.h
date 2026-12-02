@@ -59,6 +59,8 @@ struct Element {
     union Contents    contents;
     struct Element    *children;
     struct Element    *next;
+	int               line;     /* 1-based source line of a block element, 0 if unknown */
+	int               line_end; /* last non-blank source line of a block element */
 };
 
 typedef struct Element element;
@@ -66,6 +68,7 @@ typedef struct Element element;
 element * parse_references(char *string, int extensions);
 element * parse_notes(char *string, int extensions, element *reference_list);
 element * parse_markdown(char *string, int extensions, element *reference_list, element *note_list);
+element * parse_markdown_at_line(char *string, int extensions, element *reference_list, element *note_list, int first_line);
 void free_element_list(element * elt);
 void free_element(element *elt);
 void print_element_list(GString *out, element *elt, int format, int exts);
