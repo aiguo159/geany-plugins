@@ -43,8 +43,8 @@ const gchar *md_render_parser_name(void)
 {
 	return "peg-markdown";
 }
-#elif defined(MD_PARSER_CMARK_GFM)
-/* cmark-gfm: CommonMark with GitHub's extensions */
+#else
+/* cmark-gfm (MD_PARSER_CMARK_GFM): CommonMark with GitHub's extensions */
 # include "cmark-gfm.h"
 # include "cmark-gfm-core-extensions.h"
 
@@ -132,8 +132,6 @@ const gchar *md_render_parser_name(void)
 {
 	return "cmark-gfm";
 }
-#else
-# error "No Markdown parser: define MD_PARSER_CMARK_GFM or MD_PARSER_PEG"
 #endif
 
 gchar *md_render_html(const gchar *markdown, MdRenderFlags flags)

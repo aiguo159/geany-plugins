@@ -163,7 +163,12 @@ Requirements
 The plugin depends on the following libraries:
 
 * `GTK+ <http://www.gtk.org>`_ 3.0 or greater
-* `WebKitGTK+ <http://webkitgtk.org>`_ API 4.0 or 4.1
+* `WebKitGTK+ <http://webkitgtk.org>`_ API 4.0 or 4.1, or on Windows the
+  `Microsoft Edge WebView2 Runtime
+  <https://developer.microsoft.com/microsoft-edge/webview2/>`_ (part of
+  Windows 11, and of most Windows 10 installations); building for Windows
+  needs the MSYS2 package ``webview2-loader`` (``WebView2.h``, and
+  ``WebView2Loader.dll``, which is installed with the plugin)
 
 The Markdown parser is bundled: `cmark-gfm
 <https://github.com/github/cmark-gfm>`_ (CommonMark with GitHub's tables,

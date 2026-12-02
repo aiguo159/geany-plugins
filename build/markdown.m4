@@ -24,21 +24,49 @@ AC_DEFUN([GP_CHECK_MARKDOWN],
     GTK_VERSION=3.0
     WEBKIT_VERSION=2.30
 
-    dnl Support both webkit2gtk 4.0 and 4.1, as the only difference is the
-    dnl libsoup version in the API, which we don't use.
-    dnl Prefer the 4.1 version, but use the 4.0 version as fallback if
-    dnl available -- yet still ask for the 4.1 if neither are available
-    webkit_package=webkit2gtk-4.1
-    PKG_CHECK_EXISTS([${webkit_package} >= ${WEBKIT_VERSION}],,
-                     [PKG_CHECK_EXISTS([webkit2gtk-4.0 >= ${WEBKIT_VERSION}],
-                                       [webkit_package=webkit2gtk-4.0])])
+    dnl The web engine of the preview (see markdown/src/md_webview.h):
+    dnl WebKitGTK, or on Windows Microsoft Edge WebView2 (WebView2.h of the
+    dnl MSYS2 package webview2-loader, whose WebView2Loader.dll is loaded at
+    dnl run time)
+    case "${host}" in
+        *mingw*) markdown_engine=webview2 ;;
+        *) markdown_engine=webkit ;;
+    esac
 
-    GP_CHECK_PLUGIN_DEPS([markdown], [MARKDOWN],
-                         [$GP_GTK_PACKAGE >= ${GTK_VERSION}
-                          $webkit_package >= ${WEBKIT_VERSION}
-                          gthread-2.0])
+    if test "$markdown_engine" = webview2; then
+        GP_CHECK_PLUGIN_DEPS([markdown], [MARKDOWN],
+                             [$GP_GTK_PACKAGE >= ${GTK_VERSION}
+                              gthread-2.0])
+        if test "$enable_markdown" != no; then
+            markdown_save_CPPFLAGS=$CPPFLAGS
+            dnl (markdown/src/mingw: EventToken.h for WebView2.h)
+            CPPFLAGS="$CPPFLAGS $MARKDOWN_CFLAGS -I${srcdir}/markdown/src/mingw"
+            AC_CHECK_HEADER([WebView2.h], [],
+                            [AS_IF([test "x$enable_markdown" = xyes],
+                                   [AC_MSG_ERROR([WebView2.h not found (MSYS2 package webview2-loader)])],
+                                   [enable_markdown=no])],
+                            [#include <windows.h>])
+            CPPFLAGS=$markdown_save_CPPFLAGS
+        fi
+    else
+        dnl Support both webkit2gtk 4.0 and 4.1, as the only difference is
+        dnl the libsoup version in the API, which we don't use.
+        dnl Prefer the 4.1 version, but use the 4.0 version as fallback if
+        dnl available -- yet still ask for the 4.1 if neither are available
+        webkit_package=webkit2gtk-4.1
+        PKG_CHECK_EXISTS([${webkit_package} >= ${WEBKIT_VERSION}],,
+                         [PKG_CHECK_EXISTS([webkit2gtk-4.0 >= ${WEBKIT_VERSION}],
+                                           [webkit_package=webkit2gtk-4.0])])
+
+        GP_CHECK_PLUGIN_DEPS([markdown], [MARKDOWN],
+                             [$GP_GTK_PACKAGE >= ${GTK_VERSION}
+                              $webkit_package >= ${WEBKIT_VERSION}
+                              gthread-2.0])
+    fi
+    AM_CONDITIONAL([MARKDOWN_WEBVIEW2], [test "$markdown_engine" = webview2])
 
     GP_COMMIT_PLUGIN_STATUS([Markdown])
+    GP_STATUS_FEATURE_ADD([Markdown preview engine], [$markdown_engine])
 
     AC_CONFIG_FILES([
         markdown/Makefile

@@ -15,8 +15,7 @@ markdown_la_SOURCES = \
 	html_post_processor.c \
 	math_protect.c \
 	md_render.c \
-	md_webview_common.c \
-	md_webview_webkit.c
+	md_webview_common.c
 
 noinst_HEADERS = \
 	conf.h \
@@ -28,7 +27,8 @@ noinst_HEADERS = \
 	html_post_processor.h \
 	math_protect.h \
 	md_render.h \
-	md_webview.h
+	md_webview.h \
+	mingw/EventToken.h
 
 
 markdown_la_CFLAGS = \
@@ -41,6 +41,16 @@ markdown_la_CPPFLAGS = $(AM_CPPFLAGS) -DG_LOG_DOMAIN=\"Markdown\"
 markdown_la_LIBADD = \
 	$(COMMONLIBS) \
 	$(MARKDOWN_LIBS)
+
+# The web engine of the preview (see md_webview.h)
+if MARKDOWN_WEBVIEW2
+markdown_la_SOURCES += md_webview_webview2.c
+# mingw/EventToken.h: see there
+markdown_la_CFLAGS += -I$(srcdir)/mingw
+markdown_la_LIBADD += -lole32
+else
+markdown_la_SOURCES += md_webview_webkit.c
+endif
 
 # The Markdown parser (see build/markdown.m4)
 if MARKDOWN_PEG_MARKDOWN

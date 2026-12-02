@@ -184,7 +184,8 @@ install_dependencies() {
 		mingw-w64-${ARCH}-libgit2 \
 		mingw-w64-${ARCH}-libsoup3 \
 		mingw-w64-${ARCH}-lua51 \
-		mingw-w64-${ARCH}-sqlite3
+		mingw-w64-${ARCH}-sqlite3 \
+		mingw-w64-${ARCH}-webview2-loader
 }
 
 

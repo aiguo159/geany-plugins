@@ -23,6 +23,7 @@ EXE_WRAPPER_64="mingw-w64-${ABI}-wine"
 # gnupg, gpgme - for GeanyPG plugin
 # libsoup3 - for UpdateChecker, GeniusPaste & AI-Sidekick plugins
 # json-glib, sqlite3 - for AI-Sidekick plugin
+# webview2-loader - for Markdown plugin (its preview)
 # libgit2 - for GitChangeBar plugin
 # gtkspell3 - for GeanyVC plugin
 # the rest is dependency-dependency
@@ -57,6 +58,7 @@ p11-kit
 readline
 sqlite3
 termcap
+webview2-loader
 "
 
 gtk3_dependency_pkgs="
