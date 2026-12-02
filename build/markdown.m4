@@ -26,8 +26,8 @@ AC_DEFUN([GP_CHECK_MARKDOWN],
 
     dnl The web engine of the preview (see markdown/src/md_webview.h):
     dnl WebKitGTK, or on Windows Microsoft Edge WebView2 (WebView2.h of the
-    dnl MSYS2 package webview2-loader, whose WebView2Loader.dll is loaded at
-    dnl run time)
+    dnl WebView2 SDK, see build/ci_mingw64_geany_plugins.sh; its
+    dnl WebView2Loader.dll is loaded at run time)
     case "${host}" in
         *mingw*) markdown_engine=webview2 ;;
         *) markdown_engine=webkit ;;
@@ -43,7 +43,7 @@ AC_DEFUN([GP_CHECK_MARKDOWN],
             CPPFLAGS="$CPPFLAGS $MARKDOWN_CFLAGS -I${srcdir}/markdown/src/mingw"
             AC_CHECK_HEADER([WebView2.h], [],
                             [AS_IF([test "x$enable_markdown" = xyes],
-                                   [AC_MSG_ERROR([WebView2.h not found (MSYS2 package webview2-loader)])],
+                                   [AC_MSG_ERROR([WebView2.h not found (WebView2 SDK, NuGet package Microsoft.Web.WebView2)])],
                                    [enable_markdown=no])],
                             [#include <windows.h>])
             CPPFLAGS=$markdown_save_CPPFLAGS

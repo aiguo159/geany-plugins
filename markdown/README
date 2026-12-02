@@ -167,8 +167,9 @@ The plugin depends on the following libraries:
   `Microsoft Edge WebView2 Runtime
   <https://developer.microsoft.com/microsoft-edge/webview2/>`_ (part of
   Windows 11, and of most Windows 10 installations); building for Windows
-  needs the MSYS2 package ``webview2-loader`` (``WebView2.h``, and
-  ``WebView2Loader.dll``, which is installed with the plugin)
+  needs the WebView2 SDK (NuGet package ``Microsoft.Web.WebView2``:
+  ``WebView2.h``, and ``WebView2Loader.dll``, which is installed with the
+  plugin; see ``build/ci_mingw64_geany_plugins.sh``)
 
 The Markdown parser is bundled: `cmark-gfm
 <https://github.com/github/cmark-gfm>`_ (CommonMark with GitHub's tables,

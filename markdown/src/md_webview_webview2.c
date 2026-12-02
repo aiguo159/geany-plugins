@@ -7,8 +7,9 @@
  * the Free Software Foundation; either version 2 of the License, or
  * (at your option) any later version.
  *
- * WebView2.h is of the WebView2 SDK (MSYS2 package webview2-loader);
- * WebView2Loader.dll of the same package is loaded at run time, and runs
+ * WebView2.h is of the WebView2 SDK (NuGet package Microsoft.Web.WebView2,
+ * see build/ci_mingw64_geany_plugins.sh); its WebView2Loader.dll is
+ * installed with the plugin and loaded at run time, and runs
  * the WebView2 Runtime of Windows.  The web view lives in a native child
  * window of the widget.
  *

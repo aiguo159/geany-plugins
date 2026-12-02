@@ -27,6 +27,14 @@ GEANY_PLUGINS_VERSION=  # will be set below from configure.ac
 GEANY_PLUGINS_GIT_REVISION=  # will be set below
 OUTPUT_DIRECTORY="/output"
 GEANY_PLUGINS_GIT_REPOSITORY="https://github.com/geany/geany-plugins.git"
+# WebView2 SDK of the Markdown plugin's preview: the latest stable release of
+# the NuGet package Microsoft.Web.WebView2 (newer than the MSYS2 package
+# webview2-loader).  The unpacked package can be bind-mounted at
+# ${WEBVIEW2_SDK_MOUNT}, else it is downloaded and checked.
+WEBVIEW2_SDK_VERSION="1.0.4370.26"
+WEBVIEW2_SDK_SHA256="1c0dacac84b70109b3fd42f90c53a0ba942abc3a87590d7a4e0ccd86e4a06cf4"
+WEBVIEW2_SDK_MOUNT="/webview2-sdk"
+WEBVIEW2_SDK_DIR=  # will be set below
 
 # rather static values, unlikely to be changed
 DEPENDENCY_BUNDLE_DIR="/build/dependencies-bundle"
@@ -184,8 +192,26 @@ install_dependencies() {
 		mingw-w64-${ARCH}-libgit2 \
 		mingw-w64-${ARCH}-libsoup3 \
 		mingw-w64-${ARCH}-lua51 \
-		mingw-w64-${ARCH}-sqlite3 \
-		mingw-w64-${ARCH}-webview2-loader
+		mingw-w64-${ARCH}-sqlite3
+}
+
+
+install_webview2_sdk() {
+	log "Installing WebView2 SDK ${WEBVIEW2_SDK_VERSION}"
+	if [ -f ${WEBVIEW2_SDK_MOUNT}/build/native/include/WebView2.h ]; then
+		WEBVIEW2_SDK_DIR=${WEBVIEW2_SDK_MOUNT}
+	else
+		WEBVIEW2_SDK_DIR=/build/webview2-sdk
+		curl --fail --silent --show-error --location --output /build/webview2-sdk.nupkg \
+			"https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/${WEBVIEW2_SDK_VERSION}/microsoft.web.webview2.${WEBVIEW2_SDK_VERSION}.nupkg"
+		echo "${WEBVIEW2_SDK_SHA256}  /build/webview2-sdk.nupkg" | sha256sum --check
+		mkdir -p ${WEBVIEW2_SDK_DIR}
+		unzip -q /build/webview2-sdk.nupkg -d ${WEBVIEW2_SDK_DIR}
+	fi
+	# WebView2.h for configure and the build, WebView2Loader.dll for the bundle
+	cp ${WEBVIEW2_SDK_DIR}/build/native/include/WebView2.h \
+		${WEBVIEW2_SDK_DIR}/build/native/include/WebView2EnvironmentOptions.h \
+		${PKG_CONFIG_SYSROOT_DIR}/${MINGW_ARCH}/include/
 }
 
 
@@ -259,6 +285,10 @@ create_dependencies_bundle() {
 	mkdir ${DEPENDENCY_BUNDLE_DIR}
 	cd ${DEPENDENCY_BUNDLE_DIR}
 	bash ${GEANY_PLUGINS_BUILD_DIR}/build/gtk-bundle-from-msys2.sh -x -3
+	# The WebView2 loader, with its license (to be reproduced)
+	mkdir -p bin share/licenses/webview2-loader
+	cp ${WEBVIEW2_SDK_DIR}/build/native/x64/WebView2Loader.dll bin/
+	cp ${WEBVIEW2_SDK_DIR}/LICENSE.txt ${WEBVIEW2_SDK_DIR}/NOTICE.txt share/licenses/webview2-loader/
 }
 
 
@@ -321,6 +351,7 @@ main() {
 	log_environment
 	patch_version_information
 	install_dependencies
+	install_webview2_sdk
 	install_geany
 	build_geany_plugins
 	sign_geany_plugins_binaries
