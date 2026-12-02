@@ -32,18 +32,15 @@
 #include "config.h"
 #include <string.h>
 #include <gtk/gtk.h>
-#include <webkit2/webkit2.h>
 #include <geanyplugin.h>
 #include "md_render.h"
+#include "md_webview.h"
 #include "scroll_sync.h"
 #include "viewer.h"
 #include "conf.h"
 
-/* For JSC (JavaScriptCore) support */
-#include <jsc/jsc.h>
 
 #define MD_CONTENT_ID "geany-markdown-content"
-#define MD_MESSAGE_HANDLER "geanyMarkdown"
 #define MD_FALLBACK_TEMPLATE "<html><body>@@markdown@@</body></html>"
 
 enum
@@ -57,6 +54,7 @@ enum
 struct _MarkdownViewerPrivate
 {
 	MarkdownConfig *conf;
+	GtkWidget *web;			/* the web view, see md_webview.h */
 	gulong prop_handle;
 	GString *text;
 
@@ -94,7 +92,7 @@ static gboolean markdown_viewer_update_view(MarkdownViewer *self);
 
 static GParamSpec *viewer_props[N_PROPERTIES] = { NULL };
 
-G_DEFINE_TYPE(MarkdownViewer, markdown_viewer, WEBKIT_TYPE_WEB_VIEW)
+G_DEFINE_TYPE(MarkdownViewer, markdown_viewer, GTK_TYPE_BOX)
 
 static GString *
 update_internal_text(MarkdownViewer *self, const gchar *val)
@@ -201,6 +199,7 @@ static void
 markdown_viewer_init(MarkdownViewer *self)
 {
 	self->priv = G_TYPE_INSTANCE_GET_PRIVATE(self, MARKDOWN_TYPE_VIEWER, MarkdownViewerPrivate);
+	gtk_orientable_set_orientation(GTK_ORIENTABLE(self), GTK_ORIENTATION_VERTICAL);
 }
 
 /* The document shown in the preview, or NULL if it was closed */
@@ -293,31 +292,48 @@ open_link(const gchar *uri)
 	utils_open_browser(uri);
 }
 
-static gdouble
-get_number_property(JSCValue *obj, const gchar *name)
+/* The fields of a message of the page script, "key=value&..." with
+ * URI-encoded values (see post() in scroll_sync_get_script()) */
+static GHashTable *
+parse_page_message(const gchar *message)
 {
-	JSCValue *v = jsc_value_object_get_property(obj, name);
-	gdouble d = jsc_value_is_number(v) ? jsc_value_to_double(v) : 0;
+	GHashTable *fields = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	gchar **pairs = g_strsplit(message, "&", -1);
+	gchar **pair;
 
-	g_object_unref(v);
-	return d;
+	for (pair = pairs; *pair; pair++) {
+		gchar *eq = strchr(*pair, '=');
+		gchar *value;
+
+		if (!eq)
+			continue;
+		value = g_uri_unescape_string(eq + 1, NULL);
+		if (value)
+			g_hash_table_insert(fields, g_strndup(*pair, eq - *pair), value);
+	}
+	g_strfreev(pairs);
+	return fields;
 }
 
-static gchar *
-get_string_property(JSCValue *obj, const gchar *name)
+static gdouble
+get_number_field(GHashTable *fields, const gchar *name)
 {
-	JSCValue *v = jsc_value_object_get_property(obj, name);
-	gchar *s = jsc_value_is_string(v) ? jsc_value_to_string(v) : NULL;
+	const gchar *value = g_hash_table_lookup(fields, name);
 
-	g_object_unref(v);
-	return s;
+	return value ? g_ascii_strtod(value, NULL) : 0;
+}
+
+/* A JavaScript number (no locale) */
+static const gchar *
+js_number(gchar buf[G_ASCII_DTOSTR_BUF_SIZE], gdouble value)
+{
+	return g_ascii_dtostr(buf, G_ASCII_DTOSTR_BUF_SIZE, value);
 }
 
 static void
-call_page_function(MarkdownViewer *self, const gchar *body, GVariant *args)
+run_page_script(MarkdownViewer *self, const gchar *script)
 {
-	webkit_web_view_call_async_javascript_function(WEBKIT_WEB_VIEW(self), body, -1,
-		args, NULL, NULL, NULL, NULL, NULL);
+	md_webview_run_script(self->priv->web, script);
 }
 
 /* Get the editor position to show, or FALSE if the preview should not follow
@@ -346,9 +362,15 @@ do_sync(MarkdownViewer *self)
 	if (!self->priv->page_ready || !get_sync_pos(self, with_caret, &pos))
 		return G_SOURCE_REMOVE;
 
-	call_page_function(self, "geanyMarkdown.sync(line, frac, caret);",
-		g_variant_new_parsed("{'line': <%d>, 'frac': <%d>, 'caret': <%d>}",
-			pos.line, pos.frac, pos.caret));
+	{
+		gchar line[G_ASCII_DTOSTR_BUF_SIZE], frac[G_ASCII_DTOSTR_BUF_SIZE];
+		gchar caret[G_ASCII_DTOSTR_BUF_SIZE];
+		gchar *script = g_strdup_printf("geanyMarkdown.sync(%s, %s, %s);",
+			js_number(line, pos.line), js_number(frac, pos.frac), js_number(caret, pos.caret));
+
+		run_page_script(self, script);
+		g_free(script);
+	}
 	return G_SOURCE_REMOVE;
 }
 
@@ -372,23 +394,19 @@ forget_page(MarkdownViewer *self)
 
 /* Messages from the page script, see scroll_sync_get_script() */
 static void
-on_script_message_received(WebKitUserContentManager *manager,
-                           WebKitJavascriptResult   *result,
-                           MarkdownViewer           *self)
+on_page_message(const gchar *message, gpointer user_data)
 {
-	JSCValue *msg = webkit_javascript_result_get_js_value(result);
+	MarkdownViewer *self = user_data;
+	GHashTable *msg = parse_page_message(message);
 	ScintillaObject *sci;
 	gchar *type;
 
-	if (!jsc_value_is_object(msg))
-		return;
-
-	type = get_string_property(msg, "type");
+	type = g_strdup(g_hash_table_lookup(msg, "type"));
 	sci = get_sync_sci(self);
 	DBG_FMT_LOG("PREVIEW: message %s", type ? type : "?");
 
 	if (g_strcmp0(type, "ready") == 0) {
-		guint serial = (guint) get_number_property(msg, "serial");
+		guint serial = (guint) get_number_field(msg, "serial");
 
 		if (serial != self->priv->page_serial) {
 			/* A page replaced by a newer load may still report.  A page
@@ -398,6 +416,7 @@ on_script_message_received(WebKitUserContentManager *manager,
 			if (serial == 0)
 				forget_page(self);
 			g_free(type);
+			g_hash_table_unref(msg);
 			return;
 		}
 		self->priv->page_ready = TRUE;
@@ -407,118 +426,62 @@ on_script_message_received(WebKitUserContentManager *manager,
 		} else if (sci) {
 			queue_sync(self, TRUE);
 		} else if (self->priv->scroll_y > 0) {
-			call_page_function(self, "geanyMarkdown.scrollTo(y);",
-				g_variant_new_parsed("{'y': <%d>}", self->priv->scroll_y));
+			gchar y[G_ASCII_DTOSTR_BUF_SIZE];
+			gchar *script = g_strdup_printf("geanyMarkdown.scrollTo(%s);",
+				js_number(y, self->priv->scroll_y));
+
+			run_page_script(self, script);
+			g_free(script);
 		}
 	} else if (g_strcmp0(type, "scroll") == 0) {
 		/* The user scrolled the preview */
-		self->priv->scroll_y = get_number_property(msg, "y");
+		self->priv->scroll_y = get_number_field(msg, "y");
 		if (sci) {
-			move_editor(self, sci, FALSE, get_number_property(msg, "line"),
-				get_number_property(msg, "frac"));
+			move_editor(self, sci, FALSE, get_number_field(msg, "line"),
+				get_number_field(msg, "frac"));
 		}
 	} else if (g_strcmp0(type, "click") == 0) {
 		/* The user clicked in the preview: move the caret there */
 		if (sci) {
-			move_editor(self, sci, TRUE, get_number_property(msg, "line"),
-				get_number_property(msg, "frac"));
+			move_editor(self, sci, TRUE, get_number_field(msg, "line"),
+				get_number_field(msg, "frac"));
 		}
 	}
 	g_free(type);
+	g_hash_table_unref(msg);
 }
 
 /* Keep links from navigating the preview away: open the links the user
  * clicked outside of the preview instead (links within the page are
  * scrolled to by the page script).  Scripts in the document must not open
- * anything, which would start the program handling the URI: they can click
- * links too, even while the user clicks, but only with mouse button 0
- * (keyboard activation and the context menu's Open Link have a button). */
+ * anything, which would start the program handling the URI: they can
+ * activate links too, but not as user clicks. */
 static gboolean
-on_decide_policy(WebKitWebView            *web_view,
-                 WebKitPolicyDecision     *decision,
-                 WebKitPolicyDecisionType  type,
-                 MarkdownViewer           *self)
+on_navigate(const gchar *uri, MdWebViewNavType type, gboolean user_click, gpointer user_data)
 {
-	WebKitNavigationAction *action;
-	WebKitNavigationType nav_type;
-	const gchar *uri;
+	MarkdownViewer *self = user_data;
 
-	if (type != WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION &&
-		type != WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION)
+	/* Reloading or going back would not load the page from its HTML but
+	 * the base URI from disk (index.html in the document's directory); the
+	 * context menu has no such items, these come from scripts */
+	if (type == MD_WEBVIEW_NAV_HISTORY)
 		return FALSE;
+	if (type == MD_WEBVIEW_NAV_OTHER)
+		return TRUE;
 
-	action = webkit_navigation_policy_decision_get_navigation_action(
-		WEBKIT_NAVIGATION_POLICY_DECISION(decision));
-	nav_type = webkit_navigation_action_get_navigation_type(action);
-	if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION) {
-		/* Reloading or going back would not load the page from its HTML
-		 * but the base URI from disk (index.html in the document's
-		 * directory); the context menu has no such items (see
-		 * on_context_menu()), these come from scripts */
-		if (nav_type == WEBKIT_NAVIGATION_TYPE_RELOAD ||
-			nav_type == WEBKIT_NAVIGATION_TYPE_BACK_FORWARD) {
-			webkit_policy_decision_ignore(decision);
-			return TRUE;
-		}
-		if (nav_type != WEBKIT_NAVIGATION_TYPE_LINK_CLICKED)
-			return FALSE;
-	}
-
-	uri = webkit_uri_request_get_uri(webkit_navigation_action_get_request(action));
 	if (uri && self->priv->page_base_uri && strchr(uri, '#')) {
 		gsize len = strchr(uri, '#') - uri;
 
 		if (strlen(self->priv->page_base_uri) == len &&
 			strncmp(uri, self->priv->page_base_uri, len) == 0)
-			return FALSE;	/* link within the page */
+			return TRUE;	/* link within the page */
 	}
 
-	webkit_policy_decision_ignore(decision);
-	if (uri && webkit_navigation_action_get_mouse_button(action) != 0 && is_openable_uri(uri))
+	if (uri && user_click && is_openable_uri(uri))
 		open_link(uri);
 	else {
 		DBG_FMT_LOG("PREVIEW: not opening %s", uri ? uri : "?");
 	}
-	return TRUE;
-}
-
-/* Remove the navigation items from the context menu: the page is not a
- * location that can be reloaded or gone back to.  Opening in a new window
- * and downloading are not supported either. */
-static gboolean
-on_context_menu(WebKitWebView       *web_view,
-                WebKitContextMenu   *menu,
-                GdkEvent            *event,
-                WebKitHitTestResult *hit_test_result,
-                MarkdownViewer      *self)
-{
-	GList *items = g_list_copy(webkit_context_menu_get_items(menu));
-	GList *node;
-
-	for (node = items; node; node = node->next) {
-		WebKitContextMenuItem *item = node->data;
-
-		switch (webkit_context_menu_item_get_stock_action(item)) {
-			case WEBKIT_CONTEXT_MENU_ACTION_GO_BACK:
-			case WEBKIT_CONTEXT_MENU_ACTION_GO_FORWARD:
-			case WEBKIT_CONTEXT_MENU_ACTION_STOP:
-			case WEBKIT_CONTEXT_MENU_ACTION_RELOAD:
-			case WEBKIT_CONTEXT_MENU_ACTION_OPEN_LINK_IN_NEW_WINDOW:
-			case WEBKIT_CONTEXT_MENU_ACTION_DOWNLOAD_LINK_TO_DISK:
-			case WEBKIT_CONTEXT_MENU_ACTION_OPEN_IMAGE_IN_NEW_WINDOW:
-			case WEBKIT_CONTEXT_MENU_ACTION_DOWNLOAD_IMAGE_TO_DISK:
-			case WEBKIT_CONTEXT_MENU_ACTION_OPEN_FRAME_IN_NEW_WINDOW:
-			case WEBKIT_CONTEXT_MENU_ACTION_OPEN_VIDEO_IN_NEW_WINDOW:
-			case WEBKIT_CONTEXT_MENU_ACTION_OPEN_AUDIO_IN_NEW_WINDOW:
-			case WEBKIT_CONTEXT_MENU_ACTION_DOWNLOAD_VIDEO_TO_DISK:
-			case WEBKIT_CONTEXT_MENU_ACTION_DOWNLOAD_AUDIO_TO_DISK:
-				webkit_context_menu_remove(menu, item);
-				break;
-			default:
-				break;
-		}
-	}
-	g_list_free(items);
 	return FALSE;
 }
 
@@ -541,21 +504,27 @@ inject_mathjax(MarkdownViewer *self)
 		"  script.src = '%s';"
 		"  document.head.appendChild(script);"
 		"}", mathjax_url);
-	webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(self), mathjax_script, -1,
-		NULL, NULL, NULL, NULL, NULL);
+	run_page_script(self, mathjax_script);
 	g_free(mathjax_script);
 	g_free(mathjax_url);
 }
 
 static void
-on_webview_load_changed(MarkdownViewer  *self,
-                        WebKitLoadEvent  load_event,
-                        WebKitWebView   *web_view)
+on_load_started(gpointer user_data)
 {
-	if (load_event == WEBKIT_LOAD_STARTED)
-		self->priv->replacing_load = FALSE;	/* the new load started */
-	/* Before that, the end of a load is that of the replaced one */
-	if (load_event != WEBKIT_LOAD_FINISHED || self->priv->replacing_load)
+	MarkdownViewer *self = user_data;
+
+	self->priv->replacing_load = FALSE;	/* the new load started */
+}
+
+static void
+on_load_finished(gpointer user_data)
+{
+	MarkdownViewer *self = user_data;
+
+	/* Before the new load started, the end of a load is that of the
+	 * replaced one */
+	if (self->priv->replacing_load)
 		return;
 
 	inject_mathjax(self);
@@ -568,48 +537,54 @@ on_webview_load_changed(MarkdownViewer  *self,
 	}
 }
 
-static gboolean
-on_webview_load_failed(MarkdownViewer *self, WebKitLoadEvent load_event,
-                       gchar *failing_uri, GError *error, WebKitWebView *web_view)
+static void
+on_load_failed(const gchar *message, gpointer user_data)
 {
+	MarkdownViewer *self = user_data;
+
 	/* A load replaced by load_page() ends (cancelled) before the new load
 	 * starts.  That says nothing about the page loading now, and neither does
-	 * the load-changed FINISHED that WebKit emits right after this signal. */
+	 * the end of the load that the web engine may report right after this. */
 	if (self->priv->replacing_load) {
-		DBG_FMT_LOG("PREVIEW: replaced load ended: %s", error->message);
-		return FALSE;
+		DBG_FMT_LOG("PREVIEW: replaced load ended: %s", message);
+		return;
 	}
 
-	DBG_FMT_LOG("PREVIEW: load failed: %s", error->message);
+	DBG_FMT_LOG("PREVIEW: load failed: %s", message);
 	forget_page(self);
-	return FALSE;
 }
 
 /* The page is gone with the web process: load it again.  Not if the process
  * terminated shortly before: it may crash on every load, wait for the next
  * update then. */
 static void
-on_web_process_terminated(WebKitWebView                     *web_view,
-                          WebKitWebProcessTerminationReason  reason,
-                          MarkdownViewer                    *self)
+on_crashed(gpointer user_data)
 {
+	MarkdownViewer *self = user_data;
 	gint64 now = g_get_monotonic_time();
 	gboolean recently = self->priv->terminated_usec > 0 &&
 		now - self->priv->terminated_usec < 10 * G_USEC_PER_SEC;
 
-	DBG_FMT_LOG("PREVIEW: web process terminated (%d)", (gint) reason);
+	DBG_STR_LOG("PREVIEW: web process terminated");
 	self->priv->terminated_usec = now;
 	forget_page(self);
 	if (!recently)
 		markdown_viewer_queue_update(self);
 }
 
+static const MdWebViewCallbacks webview_callbacks = {
+	on_page_message,
+	on_navigate,
+	on_load_started,
+	on_load_finished,
+	on_load_failed,
+	on_crashed
+};
+
 GtkWidget *
 markdown_viewer_new(MarkdownConfig *conf)
 {
 	MarkdownViewer *self;
-	WebKitUserContentManager *content_manager;
-	WebKitUserScript *script;
 
 	self = g_object_new(MARKDOWN_TYPE_VIEWER, "config", conf, NULL);
 
@@ -617,25 +592,9 @@ markdown_viewer_new(MarkdownConfig *conf)
 	self->priv->prop_handle = g_signal_connect_swapped(self->priv->conf, "notify",
 		G_CALLBACK(markdown_viewer_queue_update), self);
 
-	content_manager = webkit_web_view_get_user_content_manager(WEBKIT_WEB_VIEW(self));
-	if (content_manager) {
-		script = webkit_user_script_new(scroll_sync_get_script(),
-			WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END,
-			NULL, NULL);
-		webkit_user_content_manager_add_script(content_manager, script);
-		webkit_user_script_unref(script);
-
-		webkit_user_content_manager_register_script_message_handler(content_manager,
-			MD_MESSAGE_HANDLER);
-		g_signal_connect(content_manager, "script-message-received::" MD_MESSAGE_HANDLER,
-			G_CALLBACK(on_script_message_received), self);
-	}
-
-	g_signal_connect_swapped(self, "load-changed", G_CALLBACK(on_webview_load_changed), self);
-	g_signal_connect_swapped(self, "load-failed", G_CALLBACK(on_webview_load_failed), self);
-	g_signal_connect(self, "decide-policy", G_CALLBACK(on_decide_policy), self);
-	g_signal_connect(self, "context-menu", G_CALLBACK(on_context_menu), self);
-	g_signal_connect(self, "web-process-terminated", G_CALLBACK(on_web_process_terminated), self);
+	self->priv->web = md_webview_new(scroll_sync_get_script(), &webview_callbacks, self);
+	gtk_box_pack_start(GTK_BOX(self), self->priv->web, TRUE, TRUE, 0);
+	gtk_widget_show(self->priv->web);
 
 	return GTK_WIDGET(self);
 }
@@ -939,9 +898,18 @@ update_page(MarkdownViewer *self, gchar *body, gint n_lines)
 	}
 
 	get_sync_pos(self, TRUE, &pos);
-	call_page_function(self, "geanyMarkdown.update(html, lines, line, frac, caret);",
-		g_variant_new_parsed("{'html': <%s>, 'lines': <%i>, 'line': <%d>, 'frac': <%d>, 'caret': <%d>}",
-			body, n_lines, pos.line, pos.frac, pos.caret));
+	{
+		gchar line[G_ASCII_DTOSTR_BUF_SIZE], frac[G_ASCII_DTOSTR_BUF_SIZE];
+		gchar caret[G_ASCII_DTOSTR_BUF_SIZE];
+		gchar *html = md_webview_js_string(body);
+		gchar *script = g_strdup_printf("geanyMarkdown.update(%s, %d, %s, %s, %s);",
+			html, n_lines, js_number(line, pos.line), js_number(frac, pos.frac),
+			js_number(caret, pos.caret));
+
+		run_page_script(self, script);
+		g_free(script);
+		g_free(html);
+	}
 }
 
 static void
@@ -968,7 +936,7 @@ load_page(MarkdownViewer *self, const gchar *shell, const gchar *key, const gcha
 	g_free(self->priv->page_base_uri);
 	self->priv->page_base_uri = g_strdup(base_uri);
 
-	webkit_web_view_load_html(WEBKIT_WEB_VIEW(self), html, base_uri);
+	md_webview_load_html(self->priv->web, html, base_uri);
 
 	g_free(html);
 	g_free(content);

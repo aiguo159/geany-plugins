@@ -38,7 +38,7 @@ static GeanyPlugin *geany_plugin = NULL;
 
 /* Global data */
 static MarkdownViewer *g_viewer = NULL;
-static GtkWidget *g_scrolled_win = NULL;
+static GtkWidget *g_preview_box = NULL;
 static GtkWidget *g_export_html = NULL;
 
 /* Forward declarations */
@@ -75,22 +75,21 @@ static gboolean md_plugin_init(GeanyPlugin *plugin, gpointer data)
 	g_viewer = MARKDOWN_VIEWER(viewer);
 	view_pos = markdown_config_get_view_pos(conf);
 
-	g_scrolled_win = gtk_scrolled_window_new(NULL, NULL);
-	gtk_container_add(GTK_CONTAINER(g_scrolled_win), viewer);
-	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(g_scrolled_win),
-		GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
+	/* The web view of the viewer scrolls by itself */
+	g_preview_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	gtk_box_pack_start(GTK_BOX(g_preview_box), viewer, TRUE, TRUE, 0);
 
 	if (view_pos == MARKDOWN_CONFIG_VIEW_POS_MSGWIN) {
 		nb = GTK_NOTEBOOK(geany_plugin->geany_data->main_widgets->message_window_notebook);
 		page_num = gtk_notebook_append_page(nb,
-			g_scrolled_win, gtk_label_new(MARKDOWN_PREVIEW_LABEL));
+			g_preview_box, gtk_label_new(MARKDOWN_PREVIEW_LABEL));
 	} else {
 		nb = GTK_NOTEBOOK(geany_plugin->geany_data->main_widgets->sidebar_notebook);
 		page_num = gtk_notebook_append_page(nb,
-			g_scrolled_win, gtk_label_new(MARKDOWN_PREVIEW_LABEL));
+			g_preview_box, gtk_label_new(MARKDOWN_PREVIEW_LABEL));
 	}
 
-	gtk_widget_show_all(g_scrolled_win);
+	gtk_widget_show_all(g_preview_box);
 	gtk_notebook_set_current_page(nb, page_num);
 
 	g_signal_connect(conf, "notify::view-pos", G_CALLBACK(on_view_pos_notify), viewer);
@@ -123,7 +122,7 @@ static gboolean md_plugin_init(GeanyPlugin *plugin, gpointer data)
 static void md_plugin_cleanup(GeanyPlugin *plugin, gpointer data)
 {
 	gtk_widget_destroy(g_export_html);
-	gtk_widget_destroy(g_scrolled_win);
+	gtk_widget_destroy(g_preview_box);
 
 	geany_plugin = NULL;
 }
@@ -265,14 +264,14 @@ on_view_pos_notify(GObject *obj, GParamSpec *pspec, MarkdownViewer *viewer)
 	GtkNotebook *mnb = GTK_NOTEBOOK(geany_plugin->geany_data->main_widgets->message_window_notebook);
 	MarkdownConfigViewPos view_pos;
 
-	g_object_ref(g_scrolled_win); /* Prevent it from being destroyed */
+	g_object_ref(g_preview_box); /* Prevent it from being destroyed */
 
 	/* Remove the tab from whichever notebook its in (sidebar or msgwin) */
-	page_num = gtk_notebook_page_num(snb, g_scrolled_win);
+	page_num = gtk_notebook_page_num(snb, g_preview_box);
 	if (page_num >= 0) {
 		gtk_notebook_remove_page(snb, page_num);
 	} else {
-		page_num = gtk_notebook_page_num(mnb, g_scrolled_win);
+		page_num = gtk_notebook_page_num(mnb, g_preview_box);
 		if (page_num >= 0) {
 			gtk_notebook_remove_page(mnb, page_num);
 		} else {
@@ -284,12 +283,12 @@ on_view_pos_notify(GObject *obj, GParamSpec *pspec, MarkdownViewer *viewer)
 	view_pos = markdown_config_get_view_pos(MARKDOWN_CONFIG(obj));
 	newnb = (view_pos == MARKDOWN_CONFIG_VIEW_POS_MSGWIN) ? mnb : snb;
 
-	page_num = gtk_notebook_append_page(newnb, g_scrolled_win,
+	page_num = gtk_notebook_append_page(newnb, g_preview_box,
 		gtk_label_new(MARKDOWN_PREVIEW_LABEL));
 
 	gtk_notebook_set_current_page(newnb, page_num);
 
-	g_object_unref(g_scrolled_win); /* The new notebook owns it now */
+	g_object_unref(g_preview_box); /* The new notebook owns it now */
 
 	markdown_viewer_queue_update(viewer);
 }

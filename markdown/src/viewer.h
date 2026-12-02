@@ -23,7 +23,6 @@
 #define MARKDOWN_VIEWER_H 1
 
 #include <gtk/gtk.h>
-#include <webkit2/webkit2.h>
 #include <geanyplugin.h>
 
 G_BEGIN_DECLS
@@ -41,15 +40,16 @@ typedef struct _MarkdownViewer         MarkdownViewer;
 typedef struct _MarkdownViewerClass    MarkdownViewerClass;
 typedef struct _MarkdownViewerPrivate  MarkdownViewerPrivate;
 
+/* A box with the web view of the preview (see md_webview.h) */
 struct _MarkdownViewer
 {
-  WebKitWebView parent;
+  GtkBox parent;
   MarkdownViewerPrivate *priv;
 };
 
 struct _MarkdownViewerClass
 {
-  WebKitWebViewClass parent_class;
+  GtkBoxClass parent_class;
 };
 
 GType markdown_viewer_get_type(void);

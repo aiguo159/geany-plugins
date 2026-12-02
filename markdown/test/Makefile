@@ -50,6 +50,13 @@ endif
 ifneq ($(PEG_LIB),)
 TESTS += $(PEG_TESTS) $(PRE_TESTS) test_md_render_peg
 endif
+# The web view layer of the preview with WebKitGTK (needs a display)
+WEBKIT_PKG = $(firstword $(shell pkg-config --exists webkit2gtk-4.1 && echo webkit2gtk-4.1) \
+	$(shell pkg-config --exists webkit2gtk-4.0 && echo webkit2gtk-4.0))
+DISPLAY_TESTS = test_md_webview
+ifneq ($(WEBKIT_PKG),)
+TESTS += $(DISPLAY_TESTS)
+endif
 
 .PHONY: all check clean peg-lib
 
@@ -58,6 +65,11 @@ all: $(TESTS)
 check: all
 	@status=0; \
 	for t in $(TESTS); do \
+		case " $(DISPLAY_TESTS) " in *" $$t "*) \
+			if [ -z "$$DISPLAY" ] && [ -z "$$WAYLAND_DISPLAY" ]; then \
+				echo "SKIP: $$t (no display)"; continue; \
+			fi;; \
+		esac; \
 		if ./$$t > $$t.log 2>&1; then \
 			echo "PASS: $$t"; \
 		else \
@@ -85,7 +97,12 @@ test_md_render: test_md_render.c $(SRC_RENDER) $(HDR_RENDER) $(CMARK_LIB)
 test_md_render_peg: test_md_render.c $(SRC_RENDER) $(HDR_RENDER) $(PEG_LIB) | peg-lib
 	$(CC) $(CFLAGS) $(INC) -DMD_PARSER_PEG -o $@ $< $(SRC_RENDER) $(PEG_LIB) $(LIBS)
 
-ALL_TESTS = $(HTML_TESTS) $(PEG_TESTS) $(PRE_TESTS) test_md_render test_md_render_peg
+test_md_webview: test_md_webview.c $(SRC)/md_webview_webkit.c $(SRC)/md_webview_common.c $(SRC)/md_webview.h
+	$(CC) $(CFLAGS) -Wno-unused-parameter $(INC) $(shell pkg-config --cflags gtk+-3.0 $(WEBKIT_PKG)) -o $@ $< \
+		$(SRC)/md_webview_webkit.c $(SRC)/md_webview_common.c \
+		$(shell pkg-config --libs gtk+-3.0 $(WEBKIT_PKG))
+
+ALL_TESTS = $(HTML_TESTS) $(PEG_TESTS) $(PRE_TESTS) test_md_render test_md_render_peg $(DISPLAY_TESTS)
 
 clean:
 	rm -f $(ALL_TESTS) $(addsuffix .log,$(ALL_TESTS))

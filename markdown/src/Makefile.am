@@ -14,7 +14,9 @@ markdown_la_SOURCES = \
 	scroll_sync.c \
 	html_post_processor.c \
 	math_protect.c \
-	md_render.c
+	md_render.c \
+	md_webview_common.c \
+	md_webview_webkit.c
 
 noinst_HEADERS = \
 	conf.h \
@@ -25,7 +27,8 @@ noinst_HEADERS = \
 	scroll_sync.h \
 	html_post_processor.h \
 	math_protect.h \
-	md_render.h
+	md_render.h \
+	md_webview.h
 
 
 markdown_la_CFLAGS = \
