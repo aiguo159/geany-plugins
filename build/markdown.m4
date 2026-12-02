@@ -2,9 +2,24 @@ AC_DEFUN([GP_CHECK_MARKDOWN],
 [
     GP_ARG_DISABLE([markdown], [auto])
 
-    dnl The Markdown parser (also of AI-Sidekick): the bundled peg-markdown
-    AM_CONDITIONAL([MARKDOWN_PEG_MARKDOWN], [true])
-    GP_STATUS_FEATURE_ADD([Markdown parser], [peg-markdown])
+    dnl The Markdown parser (also of AI-Sidekick): the bundled cmark-gfm, or
+    dnl the bundled peg-markdown, a fallback not maintained for new features
+    dnl (no Windows: its parser generator cannot run when cross-compiling)
+    AC_ARG_ENABLE([peg-markdown],
+                  [AS_HELP_STRING([--enable-peg-markdown],
+                                  [Use the bundled peg-markdown instead of cmark-gfm as Markdown parser (not on Windows; not maintained for new features) [[default=no]]])],
+                  [enable_peg_markdown=$enableval],
+                  [enable_peg_markdown=no])
+    if test "x$enable_peg_markdown" = xyes; then
+        case "${host}" in
+            *mingw*) AC_MSG_ERROR([peg-markdown is not supported on Windows, use cmark-gfm]) ;;
+        esac
+        markdown_parser=peg-markdown
+    else
+        markdown_parser=cmark-gfm
+    fi
+    AM_CONDITIONAL([MARKDOWN_PEG_MARKDOWN], [test "x$enable_peg_markdown" = xyes])
+    GP_STATUS_FEATURE_ADD([Markdown parser], [$markdown_parser])
 
     GTK_VERSION=3.0
     WEBKIT_VERSION=2.30
@@ -29,6 +44,7 @@ AC_DEFUN([GP_CHECK_MARKDOWN],
         markdown/Makefile
         markdown/src/Makefile
         markdown/docs/Makefile
+        markdown/cmark-gfm/Makefile
         markdown/peg-markdown/Makefile
         markdown/peg-markdown/peg-0.1.9/Makefile
     ])

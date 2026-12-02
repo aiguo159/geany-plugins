@@ -165,6 +165,14 @@ The plugin depends on the following libraries:
 * `GTK+ <http://www.gtk.org>`_ 3.0 or greater
 * `WebKitGTK+ <http://webkitgtk.org>`_ API 4.0 or 4.1
 
+The Markdown parser is bundled: `cmark-gfm
+<https://github.com/github/cmark-gfm>`_ (CommonMark with GitHub's tables,
+strikethrough, autolinks, task lists and footnotes).  ``configure
+--enable-peg-markdown`` uses the older bundled peg-markdown instead (not on
+Windows); it is a fallback, not maintained for new features.  TeX math
+(``$...$``, ``$$...$$``, ``\(...\)``, ``\[...\]``) is left alone by the
+parser, for MathJax.
+
 License
 -------
 
@@ -172,7 +180,11 @@ The Markdown plugin is licensed under the GNU General Public License as
 published by the Free Software Foundation; either version 2 of the License, or
 (at your option) any later version. For the full text of the license, please
 visit http://www.gnu.org/licenses/gpl-2.0.html. The GPL license covers all code
-and files *not* in the ``peg-markdown/peg-0.1.9`` directory.
+and files *not* in the ``peg-markdown/peg-0.1.9`` and ``cmark-gfm``
+directories.
+
+All code inside the ``cmark-gfm`` directory is under the BSD 2-Clause and
+other GPL compatible licenses (see the ``cmark-gfm/COPYING`` file).
 
 All code inside the ``peg-markdown`` directory is under the dual GPL2+ or MIT
 license, and the ``peg-markdown/peg-0.1.9`` directory is under the MIT
@@ -189,7 +201,11 @@ The Geany Markdown plugin is written and maintained by::
 
     Matthew Brush <matt(at)geany(dot)org>
 
-The plugin includes the Peg Markdown library, developed by::
+The plugin includes the cmark-gfm library, developed by::
+
+    John MacFarlane, GitHub and contributors <https://github.com/github/cmark-gfm>
+
+and the Peg Markdown library, developed by::
 
     John MacFarlane <https://github.com/jgm/peg-markdown>
 

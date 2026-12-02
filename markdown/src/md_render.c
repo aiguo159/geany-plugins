@@ -8,6 +8,7 @@
  * (at your option) any later version.
  */
 
+#include <stdio.h>
 #include <string.h>
 #include <glib.h>
 
@@ -42,8 +43,97 @@ const gchar *md_render_parser_name(void)
 {
 	return "peg-markdown";
 }
+#elif defined(MD_PARSER_CMARK_GFM)
+/* cmark-gfm: CommonMark with GitHub's extensions */
+# include "cmark-gfm.h"
+# include "cmark-gfm-core-extensions.h"
+
+/* The GitHub Flavored Markdown extensions (footnotes are an option) */
+static const gchar *const extension_names[] = {
+	"table", "strikethrough", "autolink", "tasklist", NULL
+};
+
+/* Replace cmark's data-sourcepos="L1:C1-L2:C2" by data-line="L1" and, if
+ * L2 > L1, data-line-end="L2" (the attributes of peg-markdown, which the
+ * preview's scroll sync uses).  The footnotes are at the end of the page,
+ * their lines in the middle of the source: they get none. */
+static gchar *normalize_source_lines(gchar *html)
+{
+	static const gchar attr[] = " data-sourcepos=\"";
+	const gchar *footnotes = strstr(html, "<section class=\"footnotes\"");
+	GString *out = g_string_sized_new(strlen(html));
+	const gchar *p = html, *a;
+
+	while ((a = strstr(p, attr)) != NULL)
+	{
+		const gchar *v = a + strlen(attr);
+		const gchar *close = strchr(v, '"');
+		gint line, line_end;
+
+		g_string_append_len(out, p, a - p);
+		if (!close)
+		{
+			p = a;
+			break;
+		}
+		if ((!footnotes || a < footnotes) &&
+			sscanf(v, "%d:%*d-%d:%*d", &line, &line_end) == 2 && line > 0)
+		{
+			g_string_append_printf(out, " data-line=\"%d\"", line);
+			if (line_end > line)
+				g_string_append_printf(out, " data-line-end=\"%d\"", line_end);
+		}
+		p = close + 1;
+	}
+	g_string_append(out, p);
+	g_free(html);
+	return g_string_free(out, FALSE);
+}
+
+static gchar *parse(const gchar *text, MdRenderFlags flags)
+{
+	/* Raw HTML is kept, as by peg-markdown: the preview shows the user's
+	 * own documents, AI-Sidekick's page allows no scripts of its own */
+	int options = CMARK_OPT_UNSAFE | CMARK_OPT_FOOTNOTES;
+	const gchar *const *name;
+	cmark_parser *parser;
+	cmark_node *doc;
+	char *out;
+	gchar *html;
+
+	if (flags & MD_RENDER_SOURCE_LINES)
+		options |= CMARK_OPT_SOURCEPOS;
+	if (flags & MD_RENDER_SMART)
+		options |= CMARK_OPT_SMART;
+
+	cmark_gfm_core_extensions_ensure_registered();
+	parser = cmark_parser_new(options);
+	for (name = extension_names; *name; name++)
+	{
+		cmark_syntax_extension *ext = cmark_find_syntax_extension(*name);
+
+		if (ext)
+			cmark_parser_attach_syntax_extension(parser, ext);
+	}
+	cmark_parser_feed(parser, text, strlen(text));
+	doc = cmark_parser_finish(parser);
+	out = cmark_render_html(doc, options, cmark_parser_get_syntax_extensions(parser));
+	html = g_strdup(out ? out : "");
+	cmark_get_default_mem_allocator()->free(out);
+	cmark_node_free(doc);
+	cmark_parser_free(parser);
+
+	if (flags & MD_RENDER_SOURCE_LINES)
+		html = normalize_source_lines(html);
+	return html;
+}
+
+const gchar *md_render_parser_name(void)
+{
+	return "cmark-gfm";
+}
 #else
-# error "No Markdown parser: define MD_PARSER_PEG"
+# error "No Markdown parser: define MD_PARSER_CMARK_GFM or MD_PARSER_PEG"
 #endif
 
 gchar *md_render_html(const gchar *markdown, MdRenderFlags flags)

@@ -39,9 +39,16 @@ markdown_la_LIBADD = \
 	$(COMMONLIBS) \
 	$(MARKDOWN_LIBS)
 
+# The Markdown parser (see build/markdown.m4)
 if MARKDOWN_PEG_MARKDOWN
 markdown_la_CFLAGS += -DMD_PARSER_PEG -I$(top_srcdir)/markdown/peg-markdown
 markdown_la_LIBADD += $(top_builddir)/markdown/peg-markdown/libpegmarkdown.la
+else
+markdown_la_CFLAGS += -DMD_PARSER_CMARK_GFM \
+	-I$(top_srcdir)/markdown/cmark-gfm/config \
+	-I$(top_srcdir)/markdown/cmark-gfm/src \
+	-I$(top_srcdir)/markdown/cmark-gfm/extensions
+markdown_la_LIBADD += $(top_builddir)/markdown/cmark-gfm/libcmarkgfm.la
 endif
 
 include $(top_srcdir)/build/cppcheck.mk

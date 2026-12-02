@@ -92,7 +92,8 @@ int main(void)
 	printf("Output:\n%s\n\n", result3);
 	g_assert(strstr(result3, "<ol>") != NULL || strstr(result3, "<li>") != NULL);
 	g_assert(strstr(result3, "<blockquote>") != NULL);
-	g_assert(strstr(result3, "<pre><code>") != NULL);
+	/* cmark-gfm adds the language: <pre><code class="language-c"> */
+	g_assert(strstr(result3, "<pre><code") != NULL);
 	g_free(result3);
 
 	/* Test 4: Collapsible thinking block */

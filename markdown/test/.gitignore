@@ -1,0 +1,4 @@
+# test executables and their logs (make check)
+/test_*
+!/test_*.c
+*.log

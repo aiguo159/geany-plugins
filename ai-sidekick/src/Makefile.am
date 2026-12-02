@@ -51,16 +51,24 @@ ai_sidekick_la_LIBADD = \
 	$(MARKDOWN_LIBS) \
 	-lsqlite3
 
-# AI-Sidekick always renders with the bundled peg-markdown library, for which
-# the shared Markdown pre-processing is written: libmarkdown (Discount), which
-# the Markdown plugin may use instead, renders e.g. no fenced code blocks.
-# The Markdown plugin then does not build peg-markdown, so build it here.
-PEG_MARKDOWN_LA = $(top_builddir)/markdown/peg-markdown/libpegmarkdown.la
+# The Markdown parser of the Markdown plugin (see build/markdown.m4), built
+# here when that plugin is not (e.g. on Windows without WebKitGTK)
+if MARKDOWN_PEG_MARKDOWN
+MD_PARSER_DIR = $(top_builddir)/markdown/peg-markdown
+MD_PARSER_LIB = libpegmarkdown.la
 ai_sidekick_la_CFLAGS += -DMD_PARSER_PEG -I$(top_srcdir)/markdown/peg-markdown
-ai_sidekick_la_LIBADD += $(PEG_MARKDOWN_LA)
+else
+MD_PARSER_DIR = $(top_builddir)/markdown/cmark-gfm
+MD_PARSER_LIB = libcmarkgfm.la
+ai_sidekick_la_CFLAGS += -DMD_PARSER_CMARK_GFM \
+	-I$(top_srcdir)/markdown/cmark-gfm/config \
+	-I$(top_srcdir)/markdown/cmark-gfm/src \
+	-I$(top_srcdir)/markdown/cmark-gfm/extensions
+endif
+ai_sidekick_la_LIBADD += $(MD_PARSER_DIR)/$(MD_PARSER_LIB)
 
-$(PEG_MARKDOWN_LA):
-	cd $(top_builddir)/markdown/peg-markdown && $(MAKE) $(AM_MAKEFLAGS) libpegmarkdown.la
+$(MD_PARSER_DIR)/$(MD_PARSER_LIB):
+	cd $(MD_PARSER_DIR) && $(MAKE) $(AM_MAKEFLAGS) $(MD_PARSER_LIB)
 
 include $(top_srcdir)/build/cppcheck.mk
 
