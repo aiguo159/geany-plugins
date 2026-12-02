@@ -35,6 +35,8 @@ extern gchar *selected_model;
 extern gchar *default_configured_provider;
 extern gchar *default_configured_model;
 void ai_sidekick_set_default_configured(const gchar *provider, const gchar *model);
+/* A provider was renamed (keeps the provider active when Preferences opened) */
+void ai_sidekick_pref_provider_renamed(const gchar *old_name, const gchar *new_name);
 extern gchar *css_theme;
 extern gchar *custom_theme_file;
 extern gchar *last_system_theme;

@@ -34,7 +34,7 @@
 /* Active UI widgets */
 static GtkWidget *gtk_scrolled_window = NULL;
 static GtkWidget *gtk_list_box = NULL;
-static GtkWidget *highlighted_row = NULL;
+static GtkWidget *highlighted_row = NULL;	/* weak pointer, see set_highlighted_row() */
 static GHashTable *message_rows = NULL; /* id_str -> GtkWidget* (GtkListBoxRow) */
 
 /* Active streaming references */
@@ -243,16 +243,30 @@ typedef struct {
 	gchar *original_label;
 } RestoreBtnData;
 
+/* The button may be destroyed before the timeout (e.g. by switching
+ * conversations): data->button is a weak pointer, NULL then. */
 static gboolean on_restore_copy_button(gpointer user_data)
 {
 	RestoreBtnData *data = (RestoreBtnData *)user_data;
-	if (GTK_IS_BUTTON(data->button))
+	if (data->button)
 	{
+		g_object_remove_weak_pointer(G_OBJECT(data->button), (gpointer *)&data->button);
 		gtk_button_set_label(GTK_BUTTON(data->button), data->original_label);
 	}
 	g_free(data->original_label);
 	g_free(data);
 	return G_SOURCE_REMOVE;
+}
+
+static void restore_copy_button_later(GtkButton *btn, const gchar *original_label)
+{
+	RestoreBtnData *data = g_new0(RestoreBtnData, 1);
+	data->button = GTK_WIDGET(btn);
+	g_object_add_weak_pointer(G_OBJECT(btn), (gpointer *)&data->button);
+	data->original_label = g_strdup(original_label);
+	/* data is freed by on_restore_copy_button() */
+	g_timeout_add(1500, on_restore_copy_button, data);
+	// cppcheck-suppress memleak
 }
 
 static void closure_free_data(gpointer data, GClosure *closure)
@@ -271,12 +285,7 @@ static void on_copy_code_clicked(GtkButton *btn, gpointer user_data)
 	gtk_clipboard_set_text(clipboard, code, -1);
 
 	gtk_button_set_label(btn, "✓ Copied!");
-	RestoreBtnData *data = g_new0(RestoreBtnData, 1);
-	data->button = GTK_WIDGET(btn);
-	data->original_label = g_strdup("📋 Copy");
-	// cppcheck-suppress memleak
-	g_timeout_add(1500, on_restore_copy_button, data);
-	// cppcheck-suppress memleak
+	restore_copy_button_later(btn, "📋 Copy");
 }
 
 static void on_copy_text_clicked(GtkButton *btn, gpointer user_data)
@@ -289,14 +298,11 @@ static void on_copy_text_clicked(GtkButton *btn, gpointer user_data)
 	gtk_clipboard_set_text(clipboard, text, -1);
 
 	const gchar *current_label = gtk_button_get_label(btn);
-	RestoreBtnData *data = g_new0(RestoreBtnData, 1);
-	data->button = GTK_WIDGET(btn);
-	data->original_label = g_strdup((current_label && strcmp(current_label, "✓ Copied!") != 0) ?
-	                                current_label : "Copy");
+	gchar *original = g_strdup((current_label && strcmp(current_label, "✓ Copied!") != 0) ?
+	                           current_label : "Copy");
 	gtk_button_set_label(btn, "✓ Copied!");
-	// cppcheck-suppress memleak
-	g_timeout_add(1500, on_restore_copy_button, data);
-	// cppcheck-suppress memleak
+	restore_copy_button_later(btn, original);
+	g_free(original);
 }
 
 static void apply_custom_font(GtkWidget *widget, const gchar *font_desc_str)
@@ -650,7 +656,7 @@ static GtkWidget *create_code_block_widget(const gchar *lang, const gchar *code)
 	gtk_widget_set_margin_bottom(toolbar, 4);
 
 	const gchar *lang_name = (lang && *lang) ? lang : "code";
-	gchar *lang_markup = g_strdup_printf("<span size=\"small\" weight=\"bold\" color=\"#89b4fa\">%s</span>", lang_name);
+	gchar *lang_markup = g_markup_printf_escaped("<span size=\"small\" weight=\"bold\" color=\"#89b4fa\">%s</span>", lang_name);
 	GtkWidget *lang_label = gtk_label_new(NULL);
 	gtk_label_set_markup(GTK_LABEL(lang_label), lang_markup);
 	g_free(lang_markup);
@@ -1650,11 +1656,30 @@ static void viewer_gtk_apply_theme(const gchar *theme_name)
 	/* Native GTK widgets automatically follow current GTK desktop theme */
 }
 
+/* Highlight 'row' (NULL: none).  The highlighted row is held by a weak
+ * pointer: rows are destroyed when the view is cleared or a message is
+ * removed. */
+static void set_highlighted_row(GtkWidget *row)
+{
+	if (highlighted_row)
+	{
+		gtk_style_context_remove_class(gtk_widget_get_style_context(highlighted_row), "ai-match-highlight");
+		g_object_remove_weak_pointer(G_OBJECT(highlighted_row), (gpointer *)&highlighted_row);
+	}
+	highlighted_row = row;
+	if (row)
+	{
+		g_object_add_weak_pointer(G_OBJECT(row), (gpointer *)&highlighted_row);
+		gtk_style_context_add_class(gtk_widget_get_style_context(row), "ai-match-highlight");
+	}
+}
+
 static void viewer_gtk_clear(void)
 {
 	if (!gtk_list_box)
 		return;
 
+	set_highlighted_row(NULL);
 	GList *children = gtk_container_get_children(GTK_CONTAINER(gtk_list_box));
 	for (GList *iter = children; iter != NULL; iter = iter->next)
 	{
@@ -1664,10 +1689,6 @@ static void viewer_gtk_clear(void)
 
 	if (message_rows)
 		g_hash_table_remove_all(message_rows);
-
-	if (highlighted_row && GTK_IS_WIDGET(highlighted_row))
-		gtk_style_context_remove_class(gtk_widget_get_style_context(highlighted_row), "ai-match-highlight");
-	highlighted_row = NULL;
 
 	active_ai_row = NULL;
 	active_ai_content_box = NULL;
@@ -1686,6 +1707,8 @@ static void viewer_gtk_destroy(void)
 	}
 	gtk_scrolled_window = NULL;
 	gtk_list_box = NULL;
+	/* The module stays loaded: as new for the next panel */
+	hide_thoughts_active = FALSE;
 }
 
 typedef struct {
@@ -1801,12 +1824,7 @@ static void viewer_gtk_focus_message(const gchar *id_str, gboolean uncollapse_th
 		expand_thought_blocks_in_widget(row);
 	}
 
-	if (highlighted_row && GTK_IS_WIDGET(highlighted_row))
-	{
-		gtk_style_context_remove_class(gtk_widget_get_style_context(highlighted_row), "ai-match-highlight");
-	}
-	highlighted_row = row;
-	gtk_style_context_add_class(gtk_widget_get_style_context(row), "ai-match-highlight");
+	set_highlighted_row(row);
 
 	scroll_row_into_view(row);
 

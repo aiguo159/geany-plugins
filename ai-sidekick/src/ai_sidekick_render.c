@@ -269,8 +269,8 @@ GString *build_html_header(void)
 	g_string_append(header,
 		"<script src='https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11/build/highlight.min.js'></script>"
 
-		/* MathJax for mathematical equations */
-		"<script src='https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js'></script>"
+		/* MathJax for mathematical equations: the configuration must be set
+		 * before MathJax loads */
 		"<script>"
 		"window.MathJax = {"
 		"  tex: {"
@@ -284,6 +284,7 @@ GString *build_html_header(void)
 		"  }"
 		"};"
 		"</script>"
+		"<script src='https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js'></script>"
 
 		/* Custom styles for AI-Sidekick - Base styles */
 		"<style>"
@@ -519,7 +520,48 @@ GString *build_html_header(void)
 		"</head><body>"
 	);
 
+	/* Only the scripts above may run, not scripts in the messages */
+	gchar *restricted = ai_sidekick_html_restrict_scripts(header->str);
+	g_string_assign(header, restricted);
+	g_free(restricted);
 	return header;
+}
+
+gchar *ai_sidekick_html_restrict_scripts(const gchar *html)
+{
+	gchar *nonce = g_uuid_string_random();
+	/* All scripts of the template carry the nonce, scripts they load (MathJax
+	 * components) are trusted through 'strict-dynamic'.  The CDN is not
+	 * trusted as a whole, it serves any package or repository; the paths of
+	 * the libraries are for browsers without 'strict-dynamic' */
+	gchar *csp = g_strdup_printf(
+		"<meta http-equiv='Content-Security-Policy' content=\"script-src 'nonce-%s' 'strict-dynamic' "
+		"https://cdn.jsdelivr.net/npm/mathjax@3/ https://cdn.jsdelivr.net/gh/highlightjs/cdn-release@11/; "
+		"object-src 'none'; base-uri 'none'; form-action 'none'\">", nonce);
+	gchar *nonce_attr = g_strdup_printf(" nonce='%s'", nonce);
+	GString *out = g_string_sized_new(strlen(html) + 256);
+	const gchar *p = html;
+	const gchar *head = strstr(html, "<head>");
+
+	if (head)
+	{
+		g_string_append_len(out, html, head + 6 - html);
+		p = head + 6;
+	}
+	g_string_append(out, csp);
+	/* "<script>" and "<script ...>" */
+	for (const gchar *s; (s = strstr(p, "<script")) != NULL; p = s + 7)
+	{
+		g_string_append_len(out, p, s + 7 - p);
+		if (s[7] == '>' || s[7] == ' ')
+			g_string_append(out, nonce_attr);
+	}
+	g_string_append(out, p);
+
+	g_free(nonce_attr);
+	g_free(csp);
+	g_free(nonce);
+	return g_string_free(out, FALSE);
 }
 
 static gchar *render_convert_think_tags(const gchar *text)

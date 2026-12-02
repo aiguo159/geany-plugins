@@ -35,6 +35,27 @@ gboolean reload_last_conversation = FALSE;
 guint history_title_max_len = 50;
 gpointer geany_data = NULL;
 
+/* Remove a directory and its files (the attachment storage is flat) */
+static void remove_dir(const gchar *dir)
+{
+	GDir *d = g_dir_open(dir, 0, NULL);
+	const gchar *name;
+
+	if (!d)
+		return;
+	while ((name = g_dir_read_name(d)) != NULL)
+	{
+		gchar *path = g_build_filename(dir, name, NULL);
+		if (g_file_test(path, G_FILE_TEST_IS_DIR))
+			remove_dir(path);
+		else
+			g_unlink(path);
+		g_free(path);
+	}
+	g_dir_close(d);
+	g_rmdir(dir);
+}
+
 static void assert_true(gboolean condition, const gchar *msg)
 {
 	if (!condition)
@@ -225,6 +246,17 @@ int main(void)
 	assert_true(strstr(formatted_prompt, "--- END ATTACHED FILES ---") != NULL, "Contains '--- END ATTACHED FILES ---' trailer");
 	g_free(formatted_prompt);
 
+	/* The attachments of an earlier message (its stored attach_list), as
+	 * resent with the history */
+	gint64 hist_msg_id = db_message_add_user_request(conv_id, "What does it do?", 0, 0);
+	gchar *hist_attach_json = g_strdup_printf("[%" G_GINT64_FORMAT "]", att1->id);
+	db_message_set_attach_list(hist_msg_id, hist_attach_json);
+	g_free(hist_attach_json);
+	formatted_prompt = ai_sidekick_attachment_format_for_message(hist_msg_id);
+	assert_true(formatted_prompt != NULL && strstr(formatted_prompt, "def quicksort(arr):") != NULL,
+	            "Attachments of a stored message are formatted for the history");
+	g_free(formatted_prompt);
+
 	/* 9. URL Validation and Error Handling (Requirement 3) */
 	g_print("\n9. Testing URL Validation and Error Handling (Requirement 3)...\n");
 	GError *url_err = NULL;
@@ -251,6 +283,7 @@ int main(void)
 
 	db_cleanup();
 	ai_sidekick_attachment_set_custom_dir(NULL);
+	remove_dir(test_storage_dir);
 	g_free(test_storage_dir);
 
 	g_print("\n======================================================================\n");

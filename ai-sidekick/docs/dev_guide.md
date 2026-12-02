@@ -40,15 +40,14 @@ make -j16
 ```
 
 ### Fast Developer Install Shortcut
-During active plugin development, you do not need to reinstall the entire Geany plugin suite. Once `make` finishes in `ai-sidekick/src`, copy the shared library directly to Geany's plugin directory:
+During active plugin development, you do not need to reinstall the entire Geany plugin suite. Once `make` finishes in `ai-sidekick/src`, install the shared library directly to Geany's plugin directory:
 
 ```bash
-cp geany-plugins.git/ai-sidekick/src/.libs/ai_sidekick.so \
-   geany-plugins.git/ai-sidekick/src/ai_sidekick.la \
-   /opt/lib/geany/
+install -m 755 geany-plugins.git/ai-sidekick/src/.libs/ai_sidekick.so /opt/lib/geany/
+install -m 644 geany-plugins.git/ai-sidekick/src/ai_sidekick.la /opt/lib/geany/
 ```
 
-Then restart or toggle AI-Sidekick in Geany under **Tools** → **Plugin Manager**.
+Use `install` (which replaces the file), not `cp` (which overwrites it in place): the plugin stays loaded after it is disabled (it is made resident, so that callbacks of cancelled requests cannot run into unloaded code), and overwriting a loaded library crashes Geany. For the same reason, restart Geany to run a new build; toggling the plugin in the Plugin Manager keeps the loaded one.
 
 ---
 

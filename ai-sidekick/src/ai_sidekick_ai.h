@@ -44,6 +44,10 @@ void ai_send_prompt_stream(const gchar *message, GCancellable *cancellable, AiSt
 /* Streaming prompt dispatcher with GCancellable and conversation history */
 void ai_send_prompt_stream_with_history(const gchar *message, GList *history, GCancellable *cancellable, AiStreamCallback callback, gpointer user_data);
 void ai_send_prompt_stream_with_model(const gchar *model_name, const gchar *message, GList *history, GCancellable *cancellable, AiStreamCallback callback, gpointer user_data);
+/* As ai_send_prompt_stream_with_model(), to 'provider_name' (NULL: the
+ * current provider) with that provider's key and host */
+void ai_send_prompt_stream_for_provider(const gchar *provider_name, const gchar *model_name, const gchar *message,
+                                        GList *history, GCancellable *cancellable, AiStreamCallback callback, gpointer user_data);
 
 /* Direct convenience function that forwards response to chat panel */
 void send_to_ai(const gchar *message);

@@ -37,6 +37,8 @@ void chat_panel_attach_file_id(gint64 attachment_id);
 /* Model selection */
 const gchar *chat_panel_get_active_model(void);
 void         chat_panel_set_active_model(const gchar *model_name);
+/* A provider was renamed: queued requests keep going to it */
+void         chat_panel_provider_renamed(const gchar *old_name, const gchar *new_name);
 
 /* Panel layout and notebook reparenting */
 void reparent_chat_panel(void);

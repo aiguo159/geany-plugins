@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sqlite3.h>
+#include <glib/gstdio.h>
 
 #include "../../src/ai_sidekick_db.h"
 
@@ -314,8 +315,72 @@ int main(void)
 	db_free_message_list(b3_msgs);
 	g_print("   PASS: Child branches retain 100%% of shared history even after parent deletion\n\n");
 
+	/* A branch made from a message inherited from an ancestor: the history
+	 * ends at that message in all ancestors */
+	g_print("Branching from an inherited message...\n");
+	gint64 ip = db_conversation_create("Inherited branch point");
+	gint64 ipu1 = db_message_add_user_request(ip, "P turn 1", model_id, AI_MESSAGE_STATUS_COMPLETED);
+	gint64 ipa1 = db_message_add_response(ipu1, ip, AI_ROLE_ASSISTANT, "P answer 1", model_id, AI_MESSAGE_STATUS_COMPLETED, 1, 2);
+	gint64 ipu2 = db_message_add_user_request(ip, "P turn 2", model_id, AI_MESSAGE_STATUS_COMPLETED);
+	gint64 ipa2 = db_message_add_response(ipu2, ip, AI_ROLE_ASSISTANT, "P answer 2", model_id, AI_MESSAGE_STATUS_COMPLETED, 3, 4);
+	gint64 ib = db_conversation_branch(ip, ipa2, "B");
+	gint64 ibu = db_message_add_user_request(ib, "B turn", model_id, AI_MESSAGE_STATUS_COMPLETED);
+	db_message_add_response(ibu, ib, AI_ROLE_ASSISTANT, "B answer", model_id, AI_MESSAGE_STATUS_COMPLETED, 5, 6);
+	gint64 ic = db_conversation_branch(ib, ipa1, "C");
+	GList *ic_msgs = db_message_list_by_conversation(ic);
+	g_assert_cmpuint(g_list_length(ic_msgs), ==, 2);
+	g_assert_cmpint(((AIMessageInfo *)g_list_last(ic_msgs)->data)->id, ==, ipa1);
+	db_free_message_list(ic_msgs);
+	g_assert_cmpint(db_conversation_get_latest_message_id(ic), ==, ipa1);
+	g_print("   PASS: Branch from an inherited message excludes later ancestor messages\n\n");
+
+	/* Deleting along a branch chain: deleted conversations stay as long as
+	 * a descendant needs their messages, then go */
+	g_print("Deleting along a branch chain...\n");
+	gint64 da = db_conversation_create("Chain A");
+	gint64 dau = db_message_add_user_request(da, "A turn", model_id, AI_MESSAGE_STATUS_COMPLETED);
+	gint64 daa = db_message_add_response(dau, da, AI_ROLE_ASSISTANT, "A answer", model_id, AI_MESSAGE_STATUS_COMPLETED, 1, 2);
+	gint64 db_ = db_conversation_branch(da, daa, "Chain B");
+	gint64 dbu = db_message_add_user_request(db_, "B turn", model_id, AI_MESSAGE_STATUS_COMPLETED);
+	gint64 dba = db_message_add_response(dbu, db_, AI_ROLE_ASSISTANT, "B answer", model_id, AI_MESSAGE_STATUS_COMPLETED, 3, 4);
+	gint64 dd = db_conversation_branch(db_, dba, "Chain D");
+	g_assert_true(db_conversation_delete(db_));
+	g_assert_true(db_conversation_delete(da));
+	GList *dd_msgs = db_message_list_by_conversation(dd);
+	g_assert_cmpuint(g_list_length(dd_msgs), ==, 4);
+	db_free_message_list(dd_msgs);
+	g_assert_true(db_conversation_delete(dd));
+	AIConversationInfo *gone = db_conversation_get(da);
+	g_assert_null(gone);
+	gone = db_conversation_get(db_);
+	g_assert_null(gone);
+	g_print("   PASS: Deleting in a chain succeeds and prunes deleted ancestors\n\n");
+
 	/* Clean up DB */
 	db_cleanup();
+
+	/* Stored messages are not rewritten when the database is opened again
+	 * (math delimiter "migration" that also changed code) */
+	g_print("Reopening a database keeps message content...\n");
+	gchar *tmp_dir = g_dir_make_tmp("ai_sidekick_reopen_XXXXXX", NULL);
+	gchar *db_path = g_build_filename(tmp_dir, "test.db", NULL);
+	const gchar *code = "grep '\\(foo\\|bar\\)' and s/\\[0-9\\]//";
+	g_assert_true(db_init_with_path(db_path));
+	gint64 rc = db_conversation_create("Reopen");
+	gint64 rm = db_message_add_user_request(rc, code, 0, AI_MESSAGE_STATUS_COMPLETED);
+	db_cleanup();
+	g_assert_true(db_init_with_path(db_path));
+	AIMessageInfo *rinfo = db_message_get(rm);
+	g_assert_nonnull(rinfo);
+	g_assert_cmpstr(rinfo->content, ==, code);
+	db_free_message_info(rinfo);
+	db_cleanup();
+	g_unlink(db_path);
+	g_rmdir(tmp_dir);
+	g_free(db_path);
+	g_free(tmp_dir);
+	g_print("   PASS: Message content is unchanged after reopening\n\n");
+
 	g_print("======================================================================\n");
 	g_print("       ALL BRANCHING UNIT TESTS PASSED SUCCESSFULLY!\n");
 	g_print("======================================================================\n");

@@ -4,6 +4,51 @@ All notable changes, feature additions, and key bug fixes for the AI-Sidekick Ge
 
 ---
 
+## [Unreleased] - 2026-11-24
+
+### Fixed
+- **Shared Markdown pre-processing** (`markdown/src/table_processor.c`, `footnote_processor.c`, compiled into AI-Sidekick): changed as part of the Markdown preview scroll-sync rewrite.
+  - Footnote syntax inside inline code and fenced code blocks is left alone; a `[^id]:` line in a code block used to be removed as a definition, swallowing the closing fence.
+  - `[^id]:` is only a footnote definition at the start of a line.
+  - Text directly above a table is no longer dropped, and blank lines around tables are no longer collapsed.
+  - Tables: optional leading/trailing pipes, `\|` escapes, column alignment (`:---`, `:---:`, `---:`), rows padded/truncated to the header's column count.
+- **peg-markdown** (shared library): a paragraph directly followed by a list, code fence, quote, heading or table (no blank line in between) is now rendered as `<p>` instead of bare text.
+- **Crash on disabling the plugin during a reply**: the module is made resident (`plugin_module_make_resident()`), so callbacks of cancelled requests no longer run in unloaded code; `plugin_is_cleaning_up` and the viewer state are reset on re-enable. A new build now needs a Geany restart, and must be installed with `install`, not `cp` (`inst-ai_sk.sh` and the docs are updated).
+- **Use-after-free on every disable/exit**: the attachments panel was destroyed after the chat panel containing it.
+- **GTK viewer use-after-free**: the search highlight and the "Copied!" button restore timer hold their widgets by weak pointers (crash after New Chat/switching conversation).
+- **History corruption on every start**: the migration that rewrote `\[ \]`/`\( \)` to `$$`/`$` in all stored messages (also in code) is removed; display and export normalize delimiters anyway.
+- **Provider state**:
+  - Switching the active provider (Preferences, adding/deleting/editing providers, in-chat switching, loading a conversation) sets its name, key and host together (`ai_provider_activate()`); the key of one provider is no longer sent to another one.
+  - The Preferences dialog no longer changes the chat's provider, key, model or `active_model_id` while it is open, so Cancel changes nothing. It shows the saved default provider and model (not the provider the chat switched to); OK/Apply saves them as the defaults, and the chat follows them only if it has no usable provider, or the defaults changed for a chat without a model of its own (a new conversation). A provider whose check failed keeps its default model.
+  - `save_config()` (run on pane moves, history, theme changes) saves the Preferences defaults, no longer the provider/model the chat switched to, and no longer overwrites provider keys and hosts.
+  - Queued requests are sent to the provider they were made with (also after it is renamed); a configured provider never gets the current provider's host.
+  - New Chat creates its conversation without a model of its own (it used to record the previous chat's model), so it follows the defaults until a message is sent or a model chosen.
+  - A provider added in Preferences becomes the chat's provider only if the chat had none it could use; otherwise the dialog shows it, and OK makes it the default.
+  - Restoring the default provider (New Chat) also restores the default model; deleting the active provider resets the chat's model.
+  - A streaming reply keeps being parsed for its provider's type when the provider is renamed or deleted meanwhile.
+  - Use-after-free when applying Preferences without a configured provider, or when OK kept the provider's own model.
+  - Crash (use-after-free) on deleting a provider in the Manage dialog: the selection handler, which reads the provider of the selected row, is blocked while the rows are rebuilt. A re-check updates the provider it was started for, not the one selected meanwhile.
+  - Deleting the default provider makes the first provider that passed its check the default; deleting the chat's provider moves the chat to the default. Added and deleted providers are saved at once, and the configuration file no longer keeps the groups and API keys of deleted or renamed providers.
+  - Preferences: a default provider whose check failed stays the dialog's provider (OK keeps its model); refreshing the model list updates the provider it was started for, also when the dialog was closed or another provider chosen meanwhile; a model chosen but not applied yet is kept when providers are added or managed.
+- **Attachments**:
+  - Attachments of earlier messages are sent with the history again (wrong ID list type on 64-bit), each attachment once per request: with the current message if selected there, else with the latest message that is actually sent (Claude/Gemini drop unanswered user turns).
+  - A branch only restores attachments of its own conversation (no invisible inherited selection).
+  - Files are limited to 10 MB (`AI_ATTACHMENT_MAX_SIZE`); URL downloads are read up to the limit.
+  - Preview copies go to the user's runtime directory, read-only for the user only.
+  - Deleting a conversation removes its stored files that nothing else refers to.
+- **Branching**: a branch made from a message inherited from an ancestor no longer includes later ancestor messages; deleting conversations in a branch chain no longer fails (foreign key), and deleted ancestors are pruned.
+- **Requests**:
+  - The Gemini API key is sent in the `x-goog-api-key` header instead of the URL, which was written to the debug log.
+  - One `SoupMessage` (with the request body) leaked per request.
+  - Consecutive user turns (after a failed request) keep the latest one for Claude/Gemini, so answers are not attributed to the wrong question.
+  - String-valued `"error"` members of provider responses are reported; Claude thinking deltas are recognized.
+- **HTML exports and previews**: titles and model names are escaped, and a Content-Security-Policy (nonce on the page's own scripts, `'strict-dynamic'`) lets only them and the scripts they load run, not scripts, CDN scripts or event handlers in messages. The MathJax configuration of conversation exports is set before MathJax loads.
+- **Pango markup**: attachment filenames, provider names and code-block languages are escaped.
+- **Tests**: `test_cancel` uses a temporary configuration directory instead of `~/.config`; `test_attachments` removes its storage directory; new tests for Preferences (Cancel and OK without changes change nothing, a chat without its own model follows changed defaults), inherited branch points, deleting branch chains, unchanged content after reopening the database, attachments of earlier messages, and deleting the chat's and default provider in the Manage dialog.
+
+### Removed
+- The **Grammar Check** and **Help Edit** commands of the Tools → AI-Sidekick menu: placeholders that only showed a message box.
+
 ## [0.1.7] - 2026-10-11
 
 ### Added

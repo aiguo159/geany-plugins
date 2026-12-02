@@ -30,8 +30,13 @@ typedef enum {
 	AI_ATTACHMENT_ERROR_DOWNLOAD,
 	AI_ATTACHMENT_ERROR_USED_CANNOT_DELETE,
 	AI_ATTACHMENT_ERROR_NOT_FOUND,
-	AI_ATTACHMENT_ERROR_INVALID_URL
+	AI_ATTACHMENT_ERROR_INVALID_URL,
+	AI_ATTACHMENT_ERROR_TOO_LARGE
 } AIAttachmentError;
+
+/* Largest file that can be attached (the whole file is sent with every
+ * message while it is selected) */
+#define AI_ATTACHMENT_MAX_SIZE (10 * 1024 * 1024)
 
 /* Storage directory management */
 const gchar *ai_sidekick_attachment_get_dir(void);
@@ -65,7 +70,19 @@ gboolean ai_sidekick_attachment_open_file(const AIAttachmentInfo *att, GError **
 gboolean ai_sidekick_attachment_delete(gint64 attachment_id, GError **error);
 
 /* Formatting for stateless AI prompt injection */
+/* attachment_ids: attachment IDs as GINT_TO_POINTER() values */
 gchar *ai_sidekick_attachment_format_for_prompt(GList *attachment_ids);
+
+/* The attachment IDs of an attach_list ("[1,2]") as GINT_TO_POINTER()
+ * values */
+GList *ai_sidekick_attachment_parse_ids(const gchar *attach_list);
+
+/* The attachments of an attach_list, formatted as by
+ * ai_sidekick_attachment_format_for_prompt(); NULL if it has none */
+gchar *ai_sidekick_attachment_format_for_attach_list(const gchar *attach_list);
+
+/* The same for the attach_list of a stored message */
+gchar *ai_sidekick_attachment_format_for_message(gint64 message_id);
 
 G_END_DECLS
 

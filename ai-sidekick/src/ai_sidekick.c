@@ -31,8 +31,6 @@ SoupSession *soup_session = NULL;
 gboolean plugin_is_cleaning_up = FALSE;
 
 static GtkWidget *main_menu_item = NULL;
-static GtkWidget *grammar_check_menu_item = NULL;
-static GtkWidget *help_edit_menu_item = NULL;
 static GtkWidget *chat_themes_menu_item = NULL;
 static GtkWidget *theme_default_item = NULL;
 static GtkWidget *theme_light_item = NULL;
@@ -98,24 +96,16 @@ static void on_theme_menu_activated(GtkMenuItem *menuitem, gpointer user_data)
 	chat_apply_theme(theme_name);
 }
 
-static void on_grammar_check_activated(GtkMenuItem *menuitem, gpointer gdata)
-{
-	(void)menuitem;
-	(void)gdata;
-	dialogs_show_msgbox(GTK_MESSAGE_INFO, "Grammar Check activated");
-}
-
-static void on_help_edit_activated(GtkMenuItem *menuitem, gpointer gdata)
-{
-	(void)menuitem;
-	(void)gdata;
-	dialogs_show_msgbox(GTK_MESSAGE_INFO, "Help Edit activated");
-}
-
 void plugin_init(GeanyData *data)
 {
 	geany_data = data;
-	geany_plugin = geany_plugin;
+	/* geany_plugin is set by Geany.  Stay loaded after the plugin is
+	 * disabled: callbacks of cancelled HTTP requests and timeouts can still
+	 * run afterwards, and must not jump into unmapped code. */
+	if (geany_plugin)
+		plugin_module_make_resident(geany_plugin);
+	/* The module stays loaded: start afresh after a previous cleanup */
+	plugin_is_cleaning_up = FALSE;
 
 	init_configuration();
 	db_init();
@@ -125,9 +115,6 @@ void plugin_init(GeanyData *data)
 
 	GtkWidget *ai_sidekick_menu = gtk_menu_new();
 	main_menu_item = gtk_menu_item_new_with_mnemonic("_AI-Sidekick");
-
-	grammar_check_menu_item = gtk_menu_item_new_with_mnemonic("_Grammar Check");
-	help_edit_menu_item = gtk_menu_item_new_with_mnemonic("_Help Edit");
 
 	/* Create Chat Themes submenu */
 	chat_themes_menu_item = gtk_menu_item_new_with_mnemonic("Chat _Themes");
@@ -160,17 +147,11 @@ void plugin_init(GeanyData *data)
 	g_signal_connect(theme_dark_item, "activate", G_CALLBACK(on_theme_menu_activated), (gpointer)"theme-dark");
 	g_signal_connect(theme_custom_item, "activate", G_CALLBACK(on_theme_menu_activated), (gpointer)"theme-custom");
 
-	gtk_menu_shell_append(GTK_MENU_SHELL(ai_sidekick_menu), grammar_check_menu_item);
-	gtk_menu_shell_append(GTK_MENU_SHELL(ai_sidekick_menu), help_edit_menu_item);
-	gtk_menu_shell_append(GTK_MENU_SHELL(ai_sidekick_menu), gtk_separator_menu_item_new());
 	gtk_menu_shell_append(GTK_MENU_SHELL(ai_sidekick_menu), chat_themes_menu_item);
 
 	gtk_menu_item_set_submenu(GTK_MENU_ITEM(main_menu_item), ai_sidekick_menu);
 
 	gtk_container_add(GTK_CONTAINER(geany_data->main_widgets->tools_menu), main_menu_item);
-
-	g_signal_connect(grammar_check_menu_item, "activate", G_CALLBACK(on_grammar_check_activated), NULL);
-	g_signal_connect(help_edit_menu_item, "activate", G_CALLBACK(on_help_edit_activated), NULL);
 
 	/* Update theme menu state based on configuration */
 	update_theme_menu_state();

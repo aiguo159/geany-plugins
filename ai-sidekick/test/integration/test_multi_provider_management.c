@@ -156,6 +156,93 @@ static gboolean on_manage_inspect(gpointer user_data)
 	return G_SOURCE_REMOVE;
 }
 
+/* Answers the confirmation of a deletion */
+static gboolean on_confirm_yes(gpointer user_data)
+{
+	gboolean *answered = (gboolean *)user_data;
+	GList *toplevels = gtk_window_list_toplevels();
+	for (GList *l = toplevels; l != NULL; l = l->next)
+	{
+		if (GTK_IS_MESSAGE_DIALOG(l->data) && gtk_widget_get_visible(GTK_WIDGET(l->data)))
+		{
+			gtk_dialog_response(GTK_DIALOG(l->data), GTK_RESPONSE_YES);
+			*answered = TRUE;
+			break;
+		}
+	}
+	g_list_free(toplevels);
+	return *answered ? G_SOURCE_REMOVE : G_SOURCE_CONTINUE;
+}
+
+typedef struct {
+	const gchar *target;
+	GList **provider_configs;
+	gboolean done;
+} ManageDeleteData;
+
+/* Deletes a provider with the Delete button of the Manage dialog */
+static gboolean on_manage_delete_drive(gpointer user_data)
+{
+	ManageDeleteData *d = (ManageDeleteData *)user_data;
+	GList *toplevels = gtk_window_list_toplevels();
+	for (GList *tl = toplevels; tl != NULL; tl = tl->next)
+	{
+		GtkWidget *w = GTK_WIDGET(tl->data);
+		const gchar *title = GTK_IS_DIALOG(w) ? gtk_window_get_title(GTK_WINDOW(w)) : NULL;
+		if (!title || !strstr(title, "Manage AI Providers"))
+			continue;
+
+		GtkTreeView *tv = GTK_TREE_VIEW(find_child_by_type(
+			gtk_dialog_get_content_area(GTK_DIALOG(w)), GTK_TYPE_TREE_VIEW));
+		GtkTreeModel *m = gtk_tree_view_get_model(tv);
+		GtkTreeIter it;
+		gint n = 0, target_idx = -1;
+		for (gboolean ok = gtk_tree_model_get_iter_first(m, &it); ok; ok = gtk_tree_model_iter_next(m, &it), n++)
+		{
+			gchar *name = NULL;
+			gtk_tree_model_get(m, &it, 0, &name, -1);
+			if (g_strcmp0(name, d->target) == 0)
+				target_idx = n;
+			g_free(name);
+		}
+		/* Not the first row: rows before it are removed first */
+		g_assert_cmpint(target_idx, >, 0);
+
+		/* Cursor on the first row, the target selected: removing the rows
+		 * moves the cursor, and the selection, to the deleted provider */
+		GtkTreePath *first = gtk_tree_path_new_first();
+		gtk_tree_view_set_cursor(tv, first, NULL, FALSE);
+		gtk_tree_path_free(first);
+		GtkTreePath *tp = gtk_tree_path_new_from_indices(target_idx, -1);
+		gtk_tree_selection_select_path(gtk_tree_view_get_selection(tv), tp);
+		gtk_tree_path_free(tp);
+
+		gboolean answered = FALSE;
+		g_timeout_add(20, on_confirm_yes, &answered);
+		GList *del = find_all_buttons_with_label(w, "Delete");
+		g_assert(del != NULL);
+		GtkWidget *del_btn = GTK_WIDGET(del->data);
+		g_list_free(del);
+		gtk_button_clicked(GTK_BUTTON(del_btn));
+		g_assert_true(answered);
+
+		/* A provider that exists is selected, and the buttons are for it */
+		GtkTreeModel *sm;
+		GtkTreeIter si;
+		g_assert_true(gtk_tree_selection_get_selected(gtk_tree_view_get_selection(tv), &sm, &si));
+		gpointer ptr = NULL;
+		gtk_tree_model_get(sm, &si, 4, &ptr, -1);	/* PROV_COL_PTR */
+		g_assert(g_list_find(*d->provider_configs, ptr) != NULL);
+		g_assert_true(gtk_widget_get_sensitive(del_btn));
+
+		d->done = TRUE;
+		gtk_dialog_response(GTK_DIALOG(w), GTK_RESPONSE_CLOSE);
+		break;
+	}
+	g_list_free(toplevels);
+	return G_SOURCE_REMOVE;
+}
+
 typedef struct {
 	gboolean inspected;
 	gboolean found_missing_key_status;
@@ -544,6 +631,83 @@ int main(int argc, char *argv[])
 
 	gtk_widget_destroy(dialog);
 
+	/* The Preferences dialog changes neither the chat's provider nor its key
+	 * before OK/Apply: Cancel leaves everything as it was */
+	g_print("\n[TEST 4b] Testing that choosing a provider and Cancel change nothing...\n");
+	gchar **api_key_ptr = NULL;
+	void (*activate_provider)(const AIProviderConfig *) = NULL;
+	void (*set_default)(const gchar *, const gchar *) = NULL;
+	gchar **def_prov_ptr = NULL;
+	g_module_symbol(mod, "api_key", (gpointer*)&api_key_ptr);
+	g_module_symbol(mod, "ai_provider_activate", (gpointer*)&activate_provider);
+	g_module_symbol(mod, "ai_sidekick_set_default_configured", (gpointer*)&set_default);
+	g_module_symbol(mod, "default_configured_provider", (gpointer*)&def_prov_ptr);
+	g_assert(api_key_ptr && activate_provider && set_default && def_prov_ptr);
+
+	activate_provider(provider_find_by_name("Gemini Personal"));	/* the chat's provider */
+	set_default("Gemini Personal", "gemini-2.0-flash");
+	{
+		GtkWidget *cdlg = gtk_dialog_new_with_buttons("Configure", GTK_WINDOW(main_win),
+			GTK_DIALOG_MODAL, "_Cancel", GTK_RESPONSE_CANCEL, "_OK", GTK_RESPONSE_OK, NULL);
+		GtkWidget *cpage = configure_func(GTK_DIALOG(cdlg));
+		gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(cdlg))), cpage, TRUE, TRUE, 0);
+		gtk_widget_show_all(cdlg);
+
+		GtkWidget *ccombo = find_child_by_type(cpage, GTK_TYPE_COMBO_BOX);
+		gtk_combo_box_set_active(GTK_COMBO_BOX(ccombo), 1);	/* Gemini Work */
+		g_assert_cmpstr(*ai_provider_ptr, ==, "Gemini Personal");
+		g_assert_cmpstr(*api_key_ptr, ==, "key-gemini-personal");
+
+		gtk_dialog_response(GTK_DIALOG(cdlg), GTK_RESPONSE_CANCEL);
+		g_assert_cmpstr(*ai_provider_ptr, ==, "Gemini Personal");
+		g_assert_cmpstr(*api_key_ptr, ==, "key-gemini-personal");
+		g_assert_cmpstr(*def_prov_ptr, ==, "Gemini Personal");
+		gtk_widget_destroy(cdlg);
+	}
+	g_print("PASS: Choosing a provider and Cancel leave the chat's provider, its key and the default alone!\n");
+
+	/* Preferences shows the saved defaults, not the provider the chat
+	 * switched to; OK without changes keeps both as they are */
+	g_print("\n[TEST 4c] Testing that OK without changes keeps the defaults and the chat's provider...\n");
+	set_default("Gemini Work", "gemini-1.5-pro");
+	{
+		GtkWidget *odlg = gtk_dialog_new_with_buttons("Configure", GTK_WINDOW(main_win),
+			GTK_DIALOG_MODAL, "_Cancel", GTK_RESPONSE_CANCEL, "_OK", GTK_RESPONSE_OK, NULL);
+		GtkWidget *opage = configure_func(GTK_DIALOG(odlg));
+		gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(odlg))), opage, TRUE, TRUE, 0);
+		gtk_widget_show_all(odlg);
+
+		GtkWidget *ocombo = find_child_by_type(opage, GTK_TYPE_COMBO_BOX);
+		g_assert_cmpint(gtk_combo_box_get_active(GTK_COMBO_BOX(ocombo)), ==, 1);	/* Gemini Work */
+
+		gtk_dialog_response(GTK_DIALOG(odlg), GTK_RESPONSE_OK);
+		g_assert_cmpstr(*def_prov_ptr, ==, "Gemini Work");
+		g_assert_cmpstr(*ai_provider_ptr, ==, "Gemini Personal");
+		g_assert_cmpstr(*api_key_ptr, ==, "key-gemini-personal");
+		gtk_widget_destroy(odlg);
+	}
+	g_print("PASS: OK without changes keeps the defaults and the chat's provider!\n");
+
+	/* Changed defaults: a chat without a model of its own (no conversation
+	 * here) follows them, with the new provider's own key */
+	g_print("\n[TEST 4d] Testing that a chat without a model of its own follows changed defaults...\n");
+	{
+		GtkWidget *ddlg = gtk_dialog_new_with_buttons("Configure", GTK_WINDOW(main_win),
+			GTK_DIALOG_MODAL, "_Cancel", GTK_RESPONSE_CANCEL, "_OK", GTK_RESPONSE_OK, NULL);
+		GtkWidget *dpage = configure_func(GTK_DIALOG(ddlg));
+		gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(ddlg))), dpage, TRUE, TRUE, 0);
+		gtk_widget_show_all(ddlg);
+
+		GtkWidget *dcombo = find_child_by_type(dpage, GTK_TYPE_COMBO_BOX);
+		gtk_combo_box_set_active(GTK_COMBO_BOX(dcombo), 2);	/* Ollama Local */
+		gtk_dialog_response(GTK_DIALOG(ddlg), GTK_RESPONSE_OK);
+		g_assert_cmpstr(*def_prov_ptr, ==, "Ollama Local");
+		g_assert_cmpstr(*ai_provider_ptr, ==, "Ollama Local");
+		g_assert_cmpstr(*api_key_ptr, ==, "ollama-dummy-key");
+		gtk_widget_destroy(ddlg);
+	}
+	g_print("PASS: The chat follows changed defaults with the provider's own key!\n");
+
 	/* -------------------------------------------------------------------------
 	 * Requirement 6: Manage Operations (Re-check, Rename, Delete, Allowed Models)
 	 * ------------------------------------------------------------------------- */
@@ -576,10 +740,42 @@ int main(int argc, char *argv[])
 	g_assert_true(manage_inspected);
 	g_print("PASS: Manage dialog contains 'Edit Key' button and model search filter entry!\n");
 
-	/* 4. Delete provider */
-	g_assert_true(provider_remove_by_name("Ollama Local"));
+	/* 4. Delete provider: the chat's and the default, in the Manage dialog */
+	g_assert_cmpstr(*ai_provider_ptr, ==, "Ollama Local");
+	g_assert_cmpstr(*def_prov_ptr, ==, "Ollama Local");
+	{
+		ManageDeleteData del_data = { "Ollama Local", provider_configs_ptr, FALSE };
+		g_timeout_add(50, on_manage_delete_drive, &del_data);
+		show_manage_dialog(GTK_WINDOW(main_win), NULL, NULL, NULL);
+		while (gtk_events_pending()) gtk_main_iteration();
+		g_assert_true(del_data.done);
+	}
 	g_assert_false(provider_name_exists("Ollama Local"));
-	g_print("PASS: Delete provider succeeded (removed 'Ollama Local')\n");
+
+	/* The new default can be used, and the chat follows it */
+	const gchar *usable = NULL;
+	for (GList *l = *provider_configs_ptr; l != NULL && !usable; l = l->next)
+		if (((AIProviderConfig *)l->data)->check_passed)
+			usable = ((AIProviderConfig *)l->data)->name;
+	g_assert(usable != NULL);
+	g_assert_cmpstr(*def_prov_ptr, ==, usable);
+	g_assert_cmpstr(*ai_provider_ptr, ==, usable);
+
+	/* Saved, without the deleted provider's key */
+	{
+		GKeyFile *kf_del = g_key_file_new();
+		g_assert_true(g_key_file_load_from_file(kf_del, test_conf, G_KEY_FILE_NONE, NULL));
+		g_assert_false(g_key_file_has_group(kf_del, "provider_Ollama Local"));
+		g_assert_false(g_key_file_has_key(kf_del, "general", "api_key_Ollama Local", NULL));
+		gchar *list = g_key_file_get_string(kf_del, "providers", "list", NULL);
+		g_assert(list != NULL && strstr(list, "Ollama Local") == NULL);
+		g_free(list);
+		gchar *active = g_key_file_get_string(kf_del, "providers", "active", NULL);
+		g_assert_cmpstr(active, ==, usable);
+		g_free(active);
+		g_key_file_free(kf_del);
+	}
+	g_print("PASS: Delete provider succeeded (removed 'Ollama Local', the chat and the default moved to '%s')\n", usable);
 
 	/* -------------------------------------------------------------------------
 	 * Requirement Persistence: Save & Load Verification

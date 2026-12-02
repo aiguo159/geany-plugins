@@ -100,11 +100,10 @@ cd geany-plugins.git
 make -j16
 ```
 
-To quickly install the compiled plugin during development:
+To quickly install the compiled plugin during development (then restart Geany; use `install`, not `cp`, see the [Developer Guide](docs/dev_guide.md)):
 ```bash
-cp geany-plugins.git/ai-sidekick/src/.libs/ai_sidekick.so \
-   geany-plugins.git/ai-sidekick/src/ai_sidekick.la \
-   /opt/lib/geany/
+install -m 755 geany-plugins.git/ai-sidekick/src/.libs/ai_sidekick.so /opt/lib/geany/
+install -m 644 geany-plugins.git/ai-sidekick/src/ai_sidekick.la /opt/lib/geany/
 ```
 
 For full build requirements, dependencies, and architecture documentation, see the [Developer Guide](docs/dev_guide.md).

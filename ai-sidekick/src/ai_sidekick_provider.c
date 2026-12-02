@@ -22,6 +22,7 @@
 #include "ai_sidekick.h"
 #include "ai_sidekick_pref.h"
 #include "ai_sidekick_provider.h"
+#include "ai_sidekick_chat.h"
 #include <json-glib/json-glib.h>
 
 GList *provider_configs = NULL;
@@ -236,6 +237,32 @@ gboolean ai_provider_remove_by_name(const gchar *name)
 	return FALSE;
 }
 
+/* The first provider that passed its check, else the first one */
+static AIProviderConfig *first_usable_provider(void)
+{
+	for (GList *l = provider_configs; l != NULL; l = l->next)
+	{
+		AIProviderConfig *p = (AIProviderConfig *)l->data;
+		if (p->check_passed)
+			return p;
+	}
+	return provider_configs ? (AIProviderConfig *)provider_configs->data : NULL;
+}
+
+void ai_provider_activate(const AIProviderConfig *prov)
+{
+	gchar *name = prov ? g_strdup(prov->name) : NULL;
+	gchar *key = g_strdup(prov && prov->api_key ? prov->api_key : "");
+	gchar *host = g_strdup(prov && prov->host ? prov->host : "");
+
+	g_free(ai_provider);
+	ai_provider = name;
+	g_free(api_key);
+	api_key = key;
+	g_free(openai_compatible_host);
+	openai_compatible_host = host;
+}
+
 AIProviderConfig *ai_provider_find_by_name(const gchar *name)
 {
 	if (!name || !*name)
@@ -306,8 +333,10 @@ const gchar *ai_sidekick_get_provider_type(const gchar *name_or_type)
 const gchar *ai_sidekick_get_provider_host(const gchar *name)
 {
 	AIProviderConfig *p = ai_provider_find_by_name(name);
-	if (p && p->host && *p->host)
-		return p->host;
+	/* A configured provider has its own host (or none), never that of the
+	 * current provider */
+	if (p)
+		return p->host ? p->host : "";
 	return openai_compatible_host ? openai_compatible_host : "";
 }
 
@@ -539,6 +568,22 @@ void ai_providers_save(GKeyFile *kf)
 	if (!kf)
 		return;
 
+	/* No trace of deleted (or renamed) providers: their API keys */
+	gchar **groups = g_key_file_get_groups(kf, NULL);
+	for (gchar **g = groups; g && *g; g++)
+	{
+		if (g_str_has_prefix(*g, "provider_") && !ai_provider_find_by_name(*g + strlen("provider_")))
+			g_key_file_remove_group(kf, *g, NULL);
+	}
+	g_strfreev(groups);
+	gchar **gen_keys = g_key_file_get_keys(kf, "general", NULL, NULL);
+	for (gchar **k = gen_keys; k && *k; k++)
+	{
+		if (g_str_has_prefix(*k, "api_key_") && !ai_provider_find_by_name(*k + strlen("api_key_")))
+			g_key_file_remove_key(kf, "general", *k, NULL);
+	}
+	g_strfreev(gen_keys);
+
 	GList *names_list = NULL;
 	for (GList *l = provider_configs; l != NULL; l = l->next)
 	{
@@ -593,8 +638,11 @@ void ai_providers_save(GKeyFile *kf)
 	g_key_file_set_string(kf, "providers", "list", all_names);
 	g_free(all_names);
 
-	if (ai_provider && *ai_provider)
-		g_key_file_set_string(kf, "providers", "active", ai_provider);
+	/* The default of the preferences, not the provider the chat switched to */
+	const gchar *active = ai_provider_find_by_name(default_configured_provider) ?
+		default_configured_provider : ai_provider;
+	if (active && *active)
+		g_key_file_set_string(kf, "providers", "active", active);
 	else
 		g_key_file_remove_key(kf, "providers", "active", NULL);
 }
@@ -772,8 +820,8 @@ void ai_sidekick_check_connection_async(SoupSession *session,
 	gchar *url = NULL;
 	if (g_strcmp0(type, "Google Gemini") == 0)
 	{
-		url = g_strdup_printf("https://generativelanguage.googleapis.com/v1beta/models?key=%s",
-		                      api_key_str ? api_key_str : "");
+		/* The key is sent in a header (see below), not in the URL */
+		url = g_strdup("https://generativelanguage.googleapis.com/v1beta/models");
 	}
 	else if (g_strcmp0(type, "OpenAI") == 0)
 	{
@@ -819,6 +867,10 @@ void ai_sidekick_check_connection_async(SoupSession *session,
 	{
 		soup_message_headers_append(soup_message_get_request_headers(msg), "x-api-key", api_key_str ? api_key_str : "");
 		soup_message_headers_append(soup_message_get_request_headers(msg), "anthropic-version", "2023-06-01");
+	}
+	else if (g_strcmp0(type, "Google Gemini") == 0)
+	{
+		soup_message_headers_append(soup_message_get_request_headers(msg), "x-goog-api-key", api_key_str ? api_key_str : "");
 	}
 
 	CheckAsyncContext *ctx = g_new0(CheckAsyncContext, 1);
@@ -1169,10 +1221,20 @@ gboolean show_add_provider_dialog(GtkWindow *parent,
 		if (prov->models)
 			prov->selected_model = g_strdup((const gchar *)prov->models->data);
 
+		/* A chat without a provider it can use gets the added one (if it
+		 * passed the check); otherwise Preferences shows it, and OK makes
+		 * it the default */
+		gboolean chat_has_provider = ai_provider_find_by_name(ai_provider) != NULL;
 		ai_provider_add(prov);
 
-		g_free(ai_provider);
-		ai_provider = g_strdup(prov->name);
+		if (prov->check_passed && !chat_has_provider)
+		{
+			ai_provider_activate(prov);
+			g_free(selected_model);
+			selected_model = g_strdup(prov->selected_model ? prov->selected_model : "");
+			chat_panel_set_active_model(NULL);
+		}
+		save_config();
 
 		saved = TRUE;
 		break;
@@ -1217,6 +1279,7 @@ typedef struct {
 	GtkWidget *clear_all_btn;
 	SoupSession *session;
 	GCancellable *cancellable;
+	gchar *recheck_provider;	/* the provider being checked */
 	AIProviderConfig *selected_prov;
 	AIProviderUpdatedCallback on_updated;
 	gpointer user_data;
@@ -1391,8 +1454,15 @@ static void populate_allowed_models_list(ManageDialogData *data)
 	}
 }
 
+static void on_manage_prov_selection_changed(GtkTreeSelection *selection, gpointer user_data);
+
 static void reload_provider_tree(ManageDialogData *data, const gchar *select_name)
 {
+	/* The rows point to the providers, some maybe freed by now: selecting
+	 * a row reads its provider, so no handler until the rows are new */
+	GtkTreeSelection *sel = gtk_tree_view_get_selection(GTK_TREE_VIEW(data->prov_tree));
+	data->selected_prov = NULL;
+	g_signal_handlers_block_by_func(sel, G_CALLBACK(on_manage_prov_selection_changed), data);
 	gtk_list_store_clear(data->prov_store);
 	GtkTreeIter select_iter;
 	gboolean found = FALSE;
@@ -1437,7 +1507,6 @@ static void reload_provider_tree(ManageDialogData *data, const gchar *select_nam
 		}
 	}
 
-	GtkTreeSelection *sel = gtk_tree_view_get_selection(GTK_TREE_VIEW(data->prov_tree));
 	if (found)
 	{
 		gtk_tree_selection_select_iter(sel, &select_iter);
@@ -1446,15 +1515,9 @@ static void reload_provider_tree(ManageDialogData *data, const gchar *select_nam
 	{
 		gtk_tree_selection_select_iter(sel, &select_iter);
 	}
-	else
-	{
-		data->selected_prov = NULL;
-		populate_allowed_models_list(data);
-		gtk_widget_set_sensitive(data->recheck_btn, FALSE);
-		gtk_widget_set_sensitive(data->edit_key_btn, FALSE);
-		gtk_widget_set_sensitive(data->rename_btn, FALSE);
-		gtk_widget_set_sensitive(data->delete_btn, FALSE);
-	}
+	g_signal_handlers_unblock_by_func(sel, G_CALLBACK(on_manage_prov_selection_changed), data);
+	/* Buttons and models of the selected provider (or of none) */
+	on_manage_prov_selection_changed(sel, data);
 }
 
 static void on_manage_prov_selection_changed(GtkTreeSelection *selection, gpointer user_data)
@@ -1587,13 +1650,16 @@ static void on_manage_recheck_done(gboolean success, const gchar *err_msg, GList
 	ManageDialogData *data = (ManageDialogData *)user_data;
 	gtk_widget_set_sensitive(data->recheck_btn, TRUE);
 
-	if (!data->selected_prov)
+	/* The provider checked, maybe selected no longer (or deleted) */
+	AIProviderConfig *prov = ai_provider_find_by_name(data->recheck_provider);
+	if (!prov)
 		return;
+	AIProviderConfig *shown = data->selected_prov ? data->selected_prov : prov;
 
 	if (success)
 	{
-		data->selected_prov->check_passed = TRUE;
-		GList *old_models = data->selected_prov->models;
+		prov->check_passed = TRUE;
+		GList *old_models = prov->models;
 
 		/* Automatically allow newly found models */
 		for (GList *l = models; l != NULL; l = l->next)
@@ -1602,28 +1668,27 @@ static void on_manage_recheck_done(gboolean success, const gchar *err_msg, GList
 			gboolean was_known = (g_list_find_custom(old_models, m, (GCompareFunc)g_strcmp0) != NULL);
 			if (!was_known)
 			{
-				if (!g_list_find_custom(data->selected_prov->allowed_models, m, (GCompareFunc)g_strcmp0))
+				if (!g_list_find_custom(prov->allowed_models, m, (GCompareFunc)g_strcmp0))
 				{
-					data->selected_prov->allowed_models = g_list_append(data->selected_prov->allowed_models, g_strdup(m));
+					prov->allowed_models = g_list_append(prov->allowed_models, g_strdup(m));
 				}
 			}
 		}
 
-		data->selected_prov->models = copy_string_list(models);
+		prov->models = copy_string_list(models);
 		if (old_models)
 			g_list_free_full(old_models, g_free);
 
-		if (!data->selected_prov->allowed_models)
-			data->selected_prov->allowed_models = copy_string_list(data->selected_prov->models);
+		if (!prov->allowed_models)
+			prov->allowed_models = copy_string_list(prov->models);
 
-		reload_provider_tree(data, data->selected_prov->name);
-		populate_allowed_models_list(data);
+		reload_provider_tree(data, shown->name);
 		save_config();
 	}
 	else
 	{
-		data->selected_prov->check_passed = FALSE;
-		reload_provider_tree(data, data->selected_prov->name);
+		prov->check_passed = FALSE;
+		reload_provider_tree(data, shown->name);
 
 		GtkWidget *warn = gtk_message_dialog_new(GTK_WINDOW(data->dialog),
 			GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
@@ -1664,6 +1729,8 @@ static void on_manage_recheck_clicked(GtkButton *btn, gpointer user_data)
 		g_object_unref(data->cancellable);
 	}
 	data->cancellable = g_cancellable_new();
+	g_free(data->recheck_provider);
+	data->recheck_provider = g_strdup(data->selected_prov->name);
 
 	ai_sidekick_check_connection_async(data->session,
 	                                    data->selected_prov->type,
@@ -1690,7 +1757,7 @@ static void on_manage_rename_clicked(GtkButton *btn, gpointer user_data)
 	GtkWidget *area = gtk_dialog_get_content_area(GTK_DIALOG(diag));
 	GtkWidget *entry = gtk_entry_new();
 	gtk_entry_set_text(GTK_ENTRY(entry), data->selected_prov->name);
-	gtk_container_set_border_width(GTK_CONTAINER(entry), 12);
+	gtk_container_set_border_width(GTK_CONTAINER(area), 12);
 	gtk_box_pack_start(GTK_BOX(area), entry, TRUE, TRUE, 0);
 	gtk_widget_show_all(area);
 
@@ -1733,6 +1800,13 @@ static void on_manage_rename_clicked(GtkButton *btn, gpointer user_data)
 			g_free(ai_provider);
 			ai_provider = g_strdup(new_name);
 		}
+		if (g_strcmp0(default_configured_provider, old_name) == 0)
+		{
+			g_free(default_configured_provider);
+			default_configured_provider = g_strdup(new_name);
+		}
+		ai_sidekick_pref_provider_renamed(old_name, new_name);
+		chat_panel_provider_renamed(old_name, new_name);
 
 		db_model_rename_provider(old_name, new_name);
 		g_free(old_name);
@@ -1782,7 +1856,7 @@ static void on_manage_edit_key_clicked(GtkButton *btn, gpointer user_data)
 	/* Provider info */
 	GtkWidget *name_label = gtk_label_new(_("Provider:"));
 	gtk_widget_set_halign(name_label, GTK_ALIGN_START);
-	gchar *info_str = g_strdup_printf("<b>%s</b> (%s)", prov->name, prov->type);
+	gchar *info_str = g_markup_printf_escaped("<b>%s</b> (%s)", prov->name, prov->type);
 	GtkWidget *name_val = gtk_label_new(NULL);
 	gtk_label_set_markup(GTK_LABEL(name_val), info_str);
 	gtk_widget_set_halign(name_val, GTK_ALIGN_START);
@@ -1881,15 +1955,7 @@ static void on_manage_edit_key_clicked(GtkButton *btn, gpointer user_data)
 		}
 
 		if (ai_provider && g_strcmp0(ai_provider, prov->name) == 0)
-		{
-			g_free(api_key);
-			api_key = g_strdup(prov->api_key);
-			if (is_compat)
-			{
-				g_free(openai_compatible_host);
-				openai_compatible_host = g_strdup(prov->host);
-			}
-		}
+			ai_provider_activate(prov);
 
 		reload_provider_tree(data, prov->name);
 		save_config();
@@ -1920,23 +1986,38 @@ static void on_manage_delete_clicked(GtkButton *btn, gpointer user_data)
 	if (resp == GTK_RESPONSE_YES)
 	{
 		gboolean was_active = (g_strcmp0(ai_provider, data->selected_prov->name) == 0);
+		gboolean was_default = (g_strcmp0(default_configured_provider, data->selected_prov->name) == 0);
 		gchar *del_name = g_strdup(data->selected_prov->name);
 		ai_provider_remove_by_name(del_name);
 		g_free(del_name);
 
+		if (was_default)
+		{
+			AIProviderConfig *next = first_usable_provider();
+			ai_sidekick_set_default_configured(next ? next->name : NULL,
+				next ? next->selected_model : NULL);
+		}
+
 		if (was_active)
 		{
-			g_free(ai_provider);
-			if (provider_configs)
-			{
-				AIProviderConfig *first = (AIProviderConfig *)provider_configs->data;
-				ai_provider = g_strdup(first->name);
-			}
+			/* The default provider, else one that can be used */
+			AIProviderConfig *next = ai_provider_find_by_name(default_configured_provider);
+			const gchar *next_model = NULL;
+			if (next)
+				next_model = default_configured_model;
 			else
-			{
-				ai_provider = NULL;
-			}
+				next = first_usable_provider();
+			if (next && (!next_model || !*next_model))
+				next_model = next->selected_model;
+
+			gchar *new_model = g_strdup(next_model ? next_model : "");
+			ai_provider_activate(next);
+			g_free(selected_model);
+			selected_model = new_model;
+			/* The chat's model was one of the deleted provider */
+			chat_panel_set_active_model(NULL);
 		}
+		save_config();
 
 		reload_provider_tree(data, ai_provider);
 	}
@@ -2106,6 +2187,7 @@ void show_manage_providers_dialog(GtkWindow *parent,
 		g_cancellable_cancel(data.cancellable);
 		g_object_unref(data.cancellable);
 	}
+	g_free(data.recheck_provider);
 	g_free(data.model_filter_text);
 	gtk_widget_destroy(data.dialog);
 

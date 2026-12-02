@@ -25,6 +25,7 @@
  */
 
 #include "ai_sidekick_db.h"
+#include <glib/gstdio.h>
 
 #ifdef HAVE_CONFIG_H
 #include "config.h"
@@ -181,8 +182,10 @@ static void db_run_migrations(void)
 		sqlite3_exec(db_handle, "UPDATE messages SET role = 2 WHERE role = 'assistant' OR role = 'ai';", NULL, NULL, NULL);
 		sqlite3_exec(db_handle, "UPDATE messages SET role = 3 WHERE role = 'tool';", NULL, NULL, NULL);
 		sqlite3_exec(db_handle, "UPDATE messages SET role = 4 WHERE role = 'error';", NULL, NULL, NULL);
-		sqlite3_exec(db_handle, "UPDATE messages SET content = replace(replace(content, '\\[', '$$'), '\\]', '$$') WHERE content LIKE '%\\[%';", NULL, NULL, NULL);
-		sqlite3_exec(db_handle, "UPDATE messages SET content = replace(replace(content, '\\(', '$'), '\\)', '$') WHERE content LIKE '%\\(%';", NULL, NULL, NULL);
+		/* No rewriting of \[ \] \( \) math delimiters in the stored
+		 * messages: this ran on every start and also changed code (regular
+		 * expressions, escapes).  Display and export normalize the
+		 * delimiters with ai_sidekick_normalize_math_delimiters(). */
 	}
 
 	/* Migration: add combo_name column to ai_models if missing */
@@ -809,13 +812,63 @@ gboolean db_conversation_update_title(gint64 conversation_id, const gchar *title
 	return ok;
 }
 
+/* The stored files of the attachments of the conversations 'conv_select'
+ * (an SQL SELECT of conversation IDs; ?1 is bound to 'bind_id') */
+static GList *collect_attachment_paths(const gchar *conv_select, gint64 bind_id)
+{
+	gchar *sql = g_strdup_printf("SELECT DISTINCT stored_path FROM attachments WHERE conversation_id IN (%s);",
+	                             conv_select);
+	sqlite3_stmt *stmt = NULL;
+	GList *paths = NULL;
+
+	if (sqlite3_prepare_v2(db_handle, sql, -1, &stmt, NULL) == SQLITE_OK)
+	{
+		if (sqlite3_bind_parameter_count(stmt) > 0)
+			sqlite3_bind_int64(stmt, 1, bind_id);
+		while (sqlite3_step(stmt) == SQLITE_ROW)
+		{
+			const unsigned char *path = sqlite3_column_text(stmt, 0);
+			if (path && *path)
+				paths = g_list_prepend(paths, g_strdup((const gchar *)path));
+		}
+		sqlite3_finalize(stmt);
+	}
+	g_free(sql);
+	return paths;
+}
+
+/* Delete the files of 'paths' that no attachment refers to any more (the
+ * attachments of deleted conversations are deleted with them); frees 'paths' */
+static void unlink_unreferenced_files(GList *paths)
+{
+	for (GList *iter = paths; iter != NULL; iter = iter->next)
+	{
+		sqlite3_stmt *stmt = NULL;
+		gint refs = 1;
+
+		if (sqlite3_prepare_v2(db_handle, "SELECT COUNT(*) FROM attachments WHERE stored_path = ?;",
+		                       -1, &stmt, NULL) == SQLITE_OK)
+		{
+			sqlite3_bind_text(stmt, 1, (const gchar *)iter->data, -1, SQLITE_STATIC);
+			if (sqlite3_step(stmt) == SQLITE_ROW)
+				refs = sqlite3_column_int(stmt, 0);
+			sqlite3_finalize(stmt);
+		}
+		if (refs == 0)
+			g_unlink((const gchar *)iter->data);
+	}
+	g_list_free_full(paths, g_free);
+}
+
 gboolean db_conversation_delete(gint64 conversation_id)
 {
 	if (!db_handle || conversation_id <= 0)
 		return FALSE;
 
-	/* Check if this conversation has active child branches */
-	const char *check_sql = "SELECT COUNT(*) FROM conversations WHERE parent_conversation_id = ? AND is_deleted = 0;";
+	/* Child branches refer to this conversation's messages (deleted ones too,
+	 * which are kept for their own children): then it is only marked
+	 * deleted, a hard delete would violate their branch_message_id */
+	const char *check_sql = "SELECT COUNT(*) FROM conversations WHERE parent_conversation_id = ?;";
 	sqlite3_stmt *c_stmt = NULL;
 	gint child_count = 0;
 	if (sqlite3_prepare_v2(db_handle, check_sql, -1, &c_stmt, NULL) == SQLITE_OK)
@@ -842,6 +895,7 @@ gboolean db_conversation_delete(gint64 conversation_id)
 	else
 	{
 		/* Hard delete if no child branches exist */
+		GList *paths = collect_attachment_paths("SELECT ?1", conversation_id);
 		const char *del_sql = "DELETE FROM conversations WHERE id = ?;";
 		sqlite3_stmt *stmt = NULL;
 		if (sqlite3_prepare_v2(db_handle, del_sql, -1, &stmt, NULL) == SQLITE_OK)
@@ -850,12 +904,26 @@ gboolean db_conversation_delete(gint64 conversation_id)
 			ok = (sqlite3_step(stmt) == SQLITE_DONE);
 			sqlite3_finalize(stmt);
 		}
+		unlink_unreferenced_files(paths);
 
-		/* Prune any soft-deleted ancestors that no longer have active children */
-		sqlite3_exec(db_handle,
-			"DELETE FROM conversations WHERE is_deleted = 1 AND id NOT IN ("
-			"  SELECT DISTINCT parent_conversation_id FROM conversations WHERE parent_conversation_id IS NOT NULL AND is_deleted = 0"
-			");", NULL, NULL, NULL);
+		/* Prune soft-deleted ancestors that have no children left, leaves
+		 * first (a deleted parent of a deleted child goes once the child
+		 * is gone) */
+		static const char prunable[] =
+			"SELECT id FROM conversations WHERE is_deleted = 1 AND id NOT IN ("
+			"  SELECT parent_conversation_id FROM conversations WHERE parent_conversation_id IS NOT NULL"
+			")";
+		gint pruned;
+		do
+		{
+			GList *pruned_paths = collect_attachment_paths(prunable, 0);
+			gchar *prune_sql = g_strdup_printf("DELETE FROM conversations WHERE id IN (%s);", prunable);
+			gboolean prune_ok = sqlite3_exec(db_handle, prune_sql, NULL, NULL, NULL) == SQLITE_OK;
+
+			g_free(prune_sql);
+			pruned = prune_ok ? sqlite3_changes(db_handle) : 0;
+			unlink_unreferenced_files(pruned_paths);
+		} while (pruned > 0);
 	}
 
 	if (active_conversation_id == conversation_id || active_session_id == conversation_id)
@@ -1050,7 +1118,9 @@ gint64 db_conversation_get_latest_message_id(gint64 conversation_id)
 		"WITH RECURSIVE ancestor_chain(conv_id, cutoff_msg_id) AS (\n"
 		"    SELECT id, 9223372036854775807 FROM conversations WHERE id = ?\n"
 		"    UNION ALL\n"
-		"    SELECT c.parent_conversation_id, c.branch_message_id\n"
+		/* A branch from an inherited message cuts the ancestors above it
+		 * off there too: the smallest cutoff along the chain */
+		"    SELECT c.parent_conversation_id, MIN(c.branch_message_id, ac.cutoff_msg_id)\n"
 		"    FROM conversations c JOIN ancestor_chain ac ON c.id = ac.conv_id\n"
 		"    WHERE c.parent_conversation_id IS NOT NULL\n"
 		")\n"
@@ -1817,7 +1887,9 @@ GList *db_message_list_by_conversation(gint64 conversation_id)
 		"    FROM conversations\n"
 		"    WHERE id = ?\n"
 		"    UNION ALL\n"
-		"    SELECT c.parent_conversation_id, c.branch_message_id, ac.depth + 1\n"
+		/* A branch from an inherited message cuts the ancestors above it
+		 * off there too: the smallest cutoff along the chain */
+		"    SELECT c.parent_conversation_id, MIN(c.branch_message_id, ac.cutoff_msg_id), ac.depth + 1\n"
 		"    FROM conversations c\n"
 		"    JOIN ancestor_chain ac ON c.id = ac.conv_id\n"
 		"    WHERE c.parent_conversation_id IS NOT NULL\n"

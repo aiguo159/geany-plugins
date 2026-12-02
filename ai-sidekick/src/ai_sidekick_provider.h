@@ -65,6 +65,11 @@ void ai_providers_clear(void);
 void ai_provider_add(AIProviderConfig *prov);
 gboolean ai_provider_remove_by_name(const gchar *name);
 AIProviderConfig *ai_provider_find_by_name(const gchar *name);
+/* Make 'prov' the provider of requests: ai_provider, api_key and
+ * openai_compatible_host are set together from it (cleared for NULL), so
+ * that the key of one provider is never sent to another one's host.  The
+ * model (selected_model) is left to the caller. */
+void ai_provider_activate(const AIProviderConfig *prov);
 gboolean ai_provider_name_exists(const gchar *name);
 gboolean ai_provider_key_pair_exists(const gchar *type, const gchar *api_key, const gchar *exclude_name, gchar **out_existing_name);
 

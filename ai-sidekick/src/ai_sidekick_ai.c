@@ -41,20 +41,108 @@ static gchar *get_effective_message_content(AIMessageInfo *m)
 		return NULL;
 	if (m->role == AI_ROLE_USER && m->attach_list && *m->attach_list)
 	{
-		GList *att_ids = db_message_get_attachment_ids(m->id);
-		if (att_ids)
+		/* The message's attach_list as given, the sender may have removed
+		 * attachments that are sent with a later message */
+		gchar *formatted_att = ai_sidekick_attachment_format_for_attach_list(m->attach_list);
+		if (formatted_att)
 		{
-			gchar *formatted_att = ai_sidekick_attachment_format_for_prompt(att_ids);
-			g_list_free_full(att_ids, g_free);
-			if (formatted_att)
-			{
-				gchar *full = g_strdup_printf("%s%s", m->content, formatted_att);
-				g_free(formatted_att);
-				return full;
-			}
+			gchar *full = g_strdup_printf("%s%s", m->content, formatted_att);
+			g_free(formatted_att);
+			return full;
 		}
 	}
 	return g_strdup(m->content);
+}
+
+/* The message of the "error" member of a provider response, which may be an
+ * object with a "message" or a string; NULL if there is none */
+static gchar *json_error_message(JsonObject *obj)
+{
+	JsonNode *err_node = json_object_get_member(obj, "error");
+
+	if (!err_node)
+		return NULL;
+	if (JSON_NODE_HOLDS_OBJECT(err_node))
+	{
+		JsonObject *err_obj = json_node_get_object(err_node);
+		JsonNode *msg_node = json_object_get_member(err_obj, "message");
+		if (msg_node && JSON_NODE_HOLDS_VALUE(msg_node) && json_node_get_value_type(msg_node) == G_TYPE_STRING)
+			return g_strdup(json_node_get_string(msg_node));
+		return NULL;
+	}
+	if (JSON_NODE_HOLDS_VALUE(err_node) && json_node_get_value_type(err_node) == G_TYPE_STRING)
+		return g_strdup(json_node_get_string(err_node));
+	return NULL;
+}
+
+/* The user and assistant turns of 'history' alternating, as Claude and
+ * Gemini require: starting with a user turn and ending with an assistant
+ * turn (the prompt follows).  Of consecutive turns of the same role (a
+ * request that failed leaves its user turn without answer) the latest one
+ * is kept, the one the following answer belongs to.  Returns a new list of
+ * the messages of 'history'. */
+static GList *alternating_turns(GList *history)
+{
+	GList *turns = NULL;	/* reversed */
+
+	for (GList *iter = history; iter != NULL; iter = iter->next)
+	{
+		AIMessageInfo *m = (AIMessageInfo *)iter->data;
+		if (!m || !m->content || !*m->content)
+			continue;
+		if (m->role != AI_ROLE_USER && m->role != AI_ROLE_ASSISTANT)
+			continue;
+		if (!turns && m->role != AI_ROLE_USER)
+			continue;
+		if (turns && ((AIMessageInfo *)turns->data)->role == m->role)
+			turns = g_list_delete_link(turns, turns);
+		turns = g_list_prepend(turns, m);
+	}
+	if (turns && ((AIMessageInfo *)turns->data)->role == AI_ROLE_USER)
+		turns = g_list_delete_link(turns, turns);
+	return g_list_reverse(turns);
+}
+
+/* Send each attachment once, with the latest of the messages 'sent' (the
+ * messages that go into the request) that has it: a selected attachment
+ * stays selected and so is in many user messages.  Changes the attach_list
+ * of the messages, which are the caller's copies. */
+static void keep_latest_attachments(GList *sent)
+{
+	GHashTable *claimed = g_hash_table_new(g_direct_hash, g_direct_equal);
+	/* Latest first; 'sent' may be the tail of a longer list (the history
+	 * window), whose earlier messages are not sent */
+	GList *latest_first = g_list_reverse(g_list_copy(sent));
+
+	for (GList *it = latest_first; it != NULL; it = it->next)
+	{
+		AIMessageInfo *m = (AIMessageInfo *)it->data;
+		if (!m || !m->attach_list || !*m->attach_list)
+			continue;
+
+		GList *ids = ai_sidekick_attachment_parse_ids(m->attach_list);
+		GString *kept = g_string_new("[");
+		for (GList *id = ids; id != NULL; id = id->next)
+		{
+			if (g_hash_table_contains(claimed, id->data))
+				continue;
+			g_hash_table_add(claimed, id->data);
+			g_string_append_printf(kept, "%s%d", kept->len > 1 ? "," : "", GPOINTER_TO_INT(id->data));
+		}
+		g_string_append_c(kept, ']');
+		g_list_free(ids);
+
+		g_free(m->attach_list);
+		if (kept->len > 2)
+			m->attach_list = g_string_free(kept, FALSE);
+		else
+		{
+			g_string_free(kept, TRUE);
+			m->attach_list = NULL;
+		}
+	}
+	g_list_free(latest_first);
+	g_hash_table_destroy(claimed);
 }
 
 static void on_ai_response_received(GObject *session, GAsyncResult *result, gpointer user_data)
@@ -279,33 +367,29 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 
 	if (g_strcmp0(type, "Google Gemini") == 0)
 	{
+		/* The key goes in a header, not in the URL, which is logged */
 		if (stream)
-			url = g_strdup_printf("https://generativelanguage.googleapis.com/v1beta/models/%s:streamGenerateContent?alt=sse&key=%s",
-			                      model, key ? key : "");
+			url = g_strdup_printf("https://generativelanguage.googleapis.com/v1beta/models/%s:streamGenerateContent?alt=sse",
+			                      model);
 		else
-			url = g_strdup_printf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s",
-			                      model, key ? key : "");
+			url = g_strdup_printf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent",
+			                      model);
 
 		msg = soup_message_new("POST", url);
+		if (msg)
+			soup_message_headers_append(soup_message_get_request_headers(msg), "x-goog-api-key", key ? key : "");
 
 		JsonBuilder *builder = json_builder_new();
 		json_builder_begin_object(builder);
 		json_builder_set_member_name(builder, "contents");
 		json_builder_begin_array(builder);
 
-		const gchar *last_role = NULL;
-		for (GList *iter = recent_history; iter != NULL; iter = iter->next)
+		GList *turns = alternating_turns(recent_history);
+		keep_latest_attachments(turns);
+		for (GList *iter = turns; iter != NULL; iter = iter->next)
 		{
 			AIMessageInfo *m = (AIMessageInfo *)iter->data;
-			if (!m || !m->content || !*m->content)
-				continue;
-			if (m->role != AI_ROLE_USER && m->role != AI_ROLE_ASSISTANT)
-				continue;
 			const gchar *role_str = (m->role == AI_ROLE_ASSISTANT) ? "model" : "user";
-			if (!last_role && strcmp(role_str, "user") != 0)
-				continue;
-			if (last_role && strcmp(last_role, role_str) == 0)
-				continue;
 
 			gchar *eff_content = get_effective_message_content(m);
 			json_builder_begin_object(builder);
@@ -321,8 +405,8 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 			json_builder_end_object(builder);
 			g_free(eff_content);
 
-			last_role = role_str;
 		}
+		g_list_free(turns);
 
 		/* Append current user prompt */
 		json_builder_begin_object(builder);
@@ -381,6 +465,7 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 		json_builder_set_member_name(builder, "messages");
 		json_builder_begin_array(builder);
 
+		keep_latest_attachments(recent_history);
 		for (GList *iter = recent_history; iter != NULL; iter = iter->next)
 		{
 			AIMessageInfo *m = (AIMessageInfo *)iter->data;
@@ -437,19 +522,12 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 		json_builder_set_member_name(builder, "messages");
 		json_builder_begin_array(builder);
 
-		const gchar *last_role = NULL;
-		for (GList *iter = recent_history; iter != NULL; iter = iter->next)
+		GList *turns = alternating_turns(recent_history);
+		keep_latest_attachments(turns);
+		for (GList *iter = turns; iter != NULL; iter = iter->next)
 		{
 			AIMessageInfo *m = (AIMessageInfo *)iter->data;
-			if (!m || !m->content || !*m->content)
-				continue;
-			if (m->role != AI_ROLE_USER && m->role != AI_ROLE_ASSISTANT)
-				continue;
 			const gchar *role_str = (m->role == AI_ROLE_ASSISTANT) ? "assistant" : "user";
-			if (!last_role && strcmp(role_str, "user") != 0)
-				continue;
-			if (last_role && strcmp(last_role, role_str) == 0)
-				continue;
 
 			gchar *eff_content = get_effective_message_content(m);
 			json_builder_begin_object(builder);
@@ -460,8 +538,8 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 			json_builder_end_object(builder);
 			g_free(eff_content);
 
-			last_role = role_str;
 		}
+		g_list_free(turns);
 
 		json_builder_begin_object(builder);
 		json_builder_set_member_name(builder, "role");
@@ -505,6 +583,7 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 		json_builder_set_member_name(builder, "messages");
 		json_builder_begin_array(builder);
 
+		keep_latest_attachments(recent_history);
 		for (GList *iter = recent_history; iter != NULL; iter = iter->next)
 		{
 			AIMessageInfo *m = (AIMessageInfo *)iter->data;
@@ -573,6 +652,7 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 		json_builder_set_member_name(builder, "messages");
 		json_builder_begin_array(builder);
 
+		keep_latest_attachments(recent_history);
 		for (GList *iter = recent_history; iter != NULL; iter = iter->next)
 		{
 			AIMessageInfo *m = (AIMessageInfo *)iter->data;
@@ -613,7 +693,7 @@ static SoupMessage *build_ai_message(const gchar *provider, const gchar *model, 
 	return msg;
 }
 
-static gchar *parse_token_from_sse_json(const gchar *provider, const gchar *json_str,
+static gchar *parse_token_from_sse_json(const gchar *provider_type, const gchar *json_str,
                                         gboolean *in_reasoning_io, gboolean *is_error_out)
 {
 	if (is_error_out)
@@ -644,16 +724,16 @@ static gchar *parse_token_from_sse_json(const gchar *provider, const gchar *json
 	{
 		if (is_error_out)
 			*is_error_out = TRUE;
-		JsonObject *err_obj = json_object_get_object_member(obj, "error");
-		if (err_obj && json_object_has_member(err_obj, "message"))
-			result = g_strdup(json_object_get_string_member(err_obj, "message"));
-		else
+		result = json_error_message(obj);
+		if (!result)
 			result = g_strdup("AI provider returned an error.");
 		g_object_unref(parser);
 		return result;
 	}
 
-	const gchar *type = ai_sidekick_get_provider_type(provider);
+	/* Already a type (resolved when sending): not looked up as a provider
+	 * name, which may be that of another type */
+	const gchar *type = provider_type;
 
 	if (g_strcmp0(type, "Google Gemini") == 0)
 	{
@@ -711,7 +791,7 @@ static gchar *parse_token_from_sse_json(const gchar *provider, const gchar *json
 					result = g_strdup(text);
 				}
 			}
-			else if (g_strcmp0(type, "thinking_delta") == 0 && json_object_has_member(delta, "thinking"))
+			else if (g_strcmp0(delta_type, "thinking_delta") == 0 && json_object_has_member(delta, "thinking"))
 			{
 				const gchar *thinking = json_object_get_string_member(delta, "thinking");
 				if (in_reasoning_io && !*in_reasoning_io)
@@ -786,7 +866,8 @@ typedef struct {
 	GCancellable *cancellable;
 	GDataInputStream *data_stream;
 	SoupMessage *msg;
-	gchar *provider;
+	gchar *provider;	/* the provider's type, resolved when sending: the
+				 * provider may be renamed or deleted meanwhile */
 	gboolean in_reasoning;
 	guint http_status;
 	GString *error_accumulator;
@@ -933,9 +1014,7 @@ static void on_stream_line_ready(GObject *stream, GAsyncResult *result, gpointer
 						JsonObject *obj = json_node_get_object(root);
 						if (json_object_has_member(obj, "error"))
 						{
-							JsonObject *err_obj = json_object_get_object_member(obj, "error");
-							if (err_obj && json_object_has_member(err_obj, "message"))
-								err_detail = g_strdup(json_object_get_string_member(err_obj, "message"));
+							err_detail = json_error_message(obj);
 						}
 						else if (json_object_has_member(obj, "message"))
 						{
@@ -1051,9 +1130,7 @@ static void on_stream_line_ready(GObject *stream, GAsyncResult *result, gpointer
 				JsonObject *obj = json_node_get_object(root);
 				if (json_object_has_member(obj, "error"))
 				{
-					JsonObject *err_obj = json_object_get_object_member(obj, "error");
-					if (json_object_has_member(err_obj, "message"))
-						err_msg = g_strdup(json_object_get_string_member(err_obj, "message"));
+					err_msg = json_error_message(obj);
 				}
 			}
 		}
@@ -1074,9 +1151,29 @@ static void on_stream_line_ready(GObject *stream, GAsyncResult *result, gpointer
 
 void ai_send_prompt_stream_with_model(const gchar *model_name, const gchar *message, GList *history, GCancellable *cancellable, AiStreamCallback callback, gpointer user_data)
 {
+	ai_send_prompt_stream_for_provider(NULL, model_name, message, history, cancellable, callback, user_data);
+}
+
+void ai_send_prompt_stream_for_provider(const gchar *provider_name, const gchar *model_name, const gchar *message,
+                                        GList *history, GCancellable *cancellable, AiStreamCallback callback, gpointer user_data)
+{
+	const gchar *provider = (provider_name && *provider_name) ? provider_name : ai_provider;
 	const gchar *effective_model = (model_name && *model_name) ? model_name : selected_model;
+	AIProviderConfig *prov_cfg = ai_provider_find_by_name(provider);
+
+	/* The key and host are the provider's own: never those of the current
+	 * provider for another one (e.g. a request queued before switching) */
+	if (!prov_cfg && g_strcmp0(provider, ai_provider) != 0)
+	{
+		if (callback)
+			callback("The AI provider of this request no longer exists.", FALSE, TRUE, FALSE, user_data);
+		return;
+	}
+	const gchar *key = prov_cfg ? (prov_cfg->api_key ? prov_cfg->api_key : "") : api_key;
+	const gchar *host = prov_cfg ? (prov_cfg->host ? prov_cfg->host : "") : openai_compatible_host;
+
 	gchar *url = NULL;
-	SoupMessage *msg = build_ai_message(ai_provider, effective_model, api_key, openai_compatible_host, message, history, TRUE, &url);
+	SoupMessage *msg = build_ai_message(provider, effective_model, key, host, message, history, TRUE, &url);
 	if (!msg || !url || !soup_session)
 	{
 		if (callback)
@@ -1091,11 +1188,15 @@ void ai_send_prompt_stream_with_model(const gchar *model_name, const gchar *mess
 	ctx->callback = callback;
 	ctx->user_data = user_data;
 	ctx->cancellable = cancellable;
-	ctx->provider = g_strdup(ai_provider);
+	{
+		const gchar *type = ai_sidekick_get_provider_type(provider);
+		ctx->provider = g_strdup(type ? type : provider);
+	}
 	ctx->msg = g_object_ref(msg);
 
 	DBG_FMT_LOG("Streaming request to AI server: %s (model: %s)", url, effective_model ? effective_model : "(null)");
 	soup_session_send_async(soup_session, msg, G_PRIORITY_DEFAULT, cancellable, on_stream_send_ready, ctx);
+	g_object_unref(msg);	/* ctx->msg and the session hold references */
 	g_free(url);
 }
 
@@ -1129,6 +1230,7 @@ void ai_send_prompt_with_model(const gchar *model_name, const gchar *message, Ai
 	ctx->user_data = user_data;
 	DBG_FMT_LOG("Sending non-streaming request to AI server: %s (model: %s)", url, effective_model ? effective_model : "(null)");
 	soup_session_send_and_read_async(soup_session, msg, G_PRIORITY_DEFAULT, NULL, on_ai_response_received, ctx);
+	g_object_unref(msg);	/* the session holds a reference while sending */
 	g_free(url);
 }
 

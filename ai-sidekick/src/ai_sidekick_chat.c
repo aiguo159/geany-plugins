@@ -82,10 +82,24 @@ typedef struct {
 	gchar *ai_id;
 	gchar *message;
 	gchar *timestamp;
+	gchar *provider;	/* the provider when the request was made */
 	gchar *model;
 	gint model_id;
 	gint64 created_ts;
 } QueuedRequest;
+
+static void queued_request_free(QueuedRequest *req)
+{
+	if (!req)
+		return;
+	g_free(req->user_id);
+	g_free(req->ai_id);
+	g_free(req->message);
+	g_free(req->timestamp);
+	g_free(req->provider);
+	g_free(req->model);
+	g_free(req);
+}
 
 static GQueue *request_queue = NULL;
 static gboolean is_ai_busy = FALSE;
@@ -101,7 +115,7 @@ static void on_send_button_clicked(GtkButton *button, gpointer user_data);
 static void dispatch_next_queued_request(void);
 static void dispatch_ai_request(guint64 req_id, gint64 conv_id, gint64 db_msg_id,
                                 const gchar *message, const gchar *timestamp,
-                                const gchar *model_to_use, gint model_id);
+                                const gchar *provider, const gchar *model_to_use, gint model_id);
 static void chat_panel_load_active_conversation(void);
 static void update_chat_model_button(void);
 static void update_chat_input_height(GtkTextBuffer *buffer, gpointer user_data);
@@ -258,6 +272,21 @@ static void update_chat_model_button(void)
 		gtk_widget_set_sensitive(chat_model_dropdown_icon, can_switch);
 }
 
+void chat_panel_provider_renamed(const gchar *old_name, const gchar *new_name)
+{
+	if (!request_queue)
+		return;
+	for (GList *it = request_queue->head; it != NULL; it = it->next)
+	{
+		QueuedRequest *req = (QueuedRequest *)it->data;
+		if (g_strcmp0(req->provider, old_name) == 0)
+		{
+			g_free(req->provider);
+			req->provider = g_strdup(new_name);
+		}
+	}
+}
+
 void chat_panel_set_active_model(const gchar *model_name)
 {
 	g_free(chat_active_model);
@@ -265,6 +294,8 @@ void chat_panel_set_active_model(const gchar *model_name)
 	const gchar *cur_model = (chat_active_model && *chat_active_model) ? chat_active_model : selected_model;
 	if (ai_provider && *ai_provider && cur_model && *cur_model)
 		active_model_id = db_get_or_create_model_id(ai_provider, cur_model);
+	else
+		active_model_id = 0;
 	update_chat_model_button();
 }
 
@@ -356,11 +387,7 @@ void ai_sidekick_chat_cancel_queued(const gchar *id_str)
 				db_message_update_status(req->db_msg_id, AI_MESSAGE_STATUS_CANCELLED);
 			}
 			g_queue_delete_link(request_queue, iter);
-			g_free(req->user_id);
-			g_free(req->ai_id);
-			g_free(req->message);
-			g_free(req->timestamp);
-			g_free(req);
+			queued_request_free(req);
 			break;
 		}
 		iter = iter->next;
@@ -477,16 +504,11 @@ static void dispatch_next_queued_request(void)
 
 	dispatch_ai_request(next_req->id, next_req->conversation_id, next_req->db_msg_id,
 	                    next_req->message, ai_placeholder_ts,
-	                    next_req->model, next_req->model_id);
+	                    next_req->provider, next_req->model, next_req->model_id);
 
 	g_free(updated_user_ts);
 	g_free(ai_placeholder_ts);
-	g_free(next_req->user_id);
-	g_free(next_req->ai_id);
-	g_free(next_req->message);
-	g_free(next_req->timestamp);
-	g_free(next_req->model);
-	g_free(next_req);
+	queued_request_free(next_req);
 }
 
 static void on_chat_stream_chunk(const gchar *chunk, gboolean is_done, gboolean is_error, gboolean is_aborted, gpointer user_data)
@@ -659,7 +681,7 @@ static void on_chat_stream_chunk(const gchar *chunk, gboolean is_done, gboolean 
 
 static void dispatch_ai_request(guint64 req_id, gint64 conv_id, gint64 db_msg_id,
                                 const gchar *message, const gchar *timestamp,
-                                const gchar *model_to_use, gint model_id)
+                                const gchar *provider, const gchar *model_to_use, gint model_id)
 {
 	is_ai_busy = TRUE;
 	active_request_id = req_id;
@@ -700,7 +722,51 @@ static void dispatch_ai_request(guint64 req_id, gint64 conv_id, gint64 db_msg_id
 		}
 	}
 
-	ai_send_prompt_stream_with_model(model_to_use, message, history, active_cancellable, on_chat_stream_chunk, GSIZE_TO_POINTER(req_id));
+	/* The attachments of the current message are in 'message': not again
+	 * with earlier messages (a selected attachment stays selected).  Of the
+	 * others, each goes with the latest message sent (build_ai_message()). */
+	{
+		AIMessageInfo *cur = db_message_get(db_msg_id);
+		GHashTable *in_prompt = g_hash_table_new(g_direct_hash, g_direct_equal);
+		GList *cur_ids = ai_sidekick_attachment_parse_ids(cur ? cur->attach_list : NULL);
+
+		for (GList *it = cur_ids; it; it = it->next)
+			g_hash_table_add(in_prompt, it->data);
+		g_list_free(cur_ids);
+		db_free_message_info(cur);
+
+		for (GList *it = history; it && g_hash_table_size(in_prompt) > 0; it = it->next)
+		{
+			AIMessageInfo *m = (AIMessageInfo *)it->data;
+			if (!m->attach_list || !*m->attach_list)
+				continue;
+
+			GList *ids = ai_sidekick_attachment_parse_ids(m->attach_list);
+			GString *kept = g_string_new("[");
+			for (GList *id = ids; id; id = id->next)
+			{
+				if (!g_hash_table_contains(in_prompt, id->data))
+					g_string_append_printf(kept, "%s%d", kept->len > 1 ? "," : "", GPOINTER_TO_INT(id->data));
+			}
+			g_string_append_c(kept, ']');
+			g_list_free(ids);
+
+			g_free(m->attach_list);
+			if (kept->len > 2)
+				m->attach_list = g_string_free(kept, FALSE);
+			else
+			{
+				g_string_free(kept, TRUE);
+				m->attach_list = NULL;
+			}
+		}
+		g_hash_table_destroy(in_prompt);
+	}
+
+	/* To the provider of the request, which may not be the current one for a
+	 * queued request */
+	ai_send_prompt_stream_for_provider(provider, model_to_use, message, history, active_cancellable,
+	                                   on_chat_stream_chunk, GSIZE_TO_POINTER(req_id));
 
 	g_list_free(history);
 	if (all_msgs)
@@ -904,7 +970,7 @@ static void populate_attachments_list_box(GtkWidget *list_box)
 		/* 3. Filename and metadata vbox */
 		GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
 		GtkWidget *name_lbl = gtk_label_new(NULL);
-		gchar *name_markup = g_strdup_printf("<b>%s</b>", att->original_filename ? att->original_filename : "unnamed");
+		gchar *name_markup = g_markup_printf_escaped("<b>%s</b>", att->original_filename ? att->original_filename : "unnamed");
 		gtk_label_set_markup(GTK_LABEL(name_lbl), name_markup);
 		g_free(name_markup);
 		gtk_label_set_xalign(GTK_LABEL(name_lbl), 0.0);
@@ -1617,7 +1683,7 @@ void chat_panel_send_message(const gchar *message)
 		if (current_viewer && current_viewer->append_user_message)
 			current_viewer->append_user_message(user_id, norm_message, FALSE, timestamp);
 
-		dispatch_ai_request(req_id, active_conversation_id, db_id, message_to_send, timestamp, model_to_use, req_model_id);
+		dispatch_ai_request(req_id, active_conversation_id, db_id, message_to_send, timestamp, ai_provider, model_to_use, req_model_id);
 	}
 	else
 	{
@@ -1648,6 +1714,7 @@ void chat_panel_send_message(const gchar *message)
 		req->ai_id = g_strdup(ai_id);
 		req->message = g_strdup(message_to_send);
 		req->timestamp = g_strdup(timestamp);
+		req->provider = g_strdup(ai_provider);
 		req->model = g_strdup(model_to_use);
 		req->model_id = req_model_id;
 		req->created_ts = now_ms;
@@ -2012,22 +2079,19 @@ static void chat_panel_restore_default_provider_and_model(void)
 		{
 			AIProviderConfig *p = ai_provider_find_by_name(default_configured_provider);
 			if (p)
-			{
-				g_free(ai_provider);
-				ai_provider = g_strdup(p->name);
-				g_free(api_key);
-				api_key = g_strdup(p->api_key ? p->api_key : "");
-				g_free(openai_compatible_host);
-				openai_compatible_host = g_strdup(p->host ? p->host : "");
-			}
+				ai_provider_activate(p);
 			else
 			{
-				g_free(ai_provider);
+				/* Not configured: without the key and host of another
+				 * provider, which would be sent to this one */
+				ai_provider_activate(NULL);
 				ai_provider = g_strdup(default_configured_provider);
 			}
 		}
 	}
-	chat_panel_set_active_model(NULL);
+	/* The default model, not whatever selected_model is now (e.g. after the
+	 * active provider was deleted) */
+	chat_panel_set_active_model(default_configured_model);
 	update_chat_model_button();
 }
 
@@ -2095,25 +2159,19 @@ static void chat_panel_load_active_conversation(void)
 		AIModelInfo *minfo = db_get_model_by_id(conv_last_model_id);
 		if (minfo)
 		{
-			if (minfo->provider && *minfo->provider && g_strcmp0(minfo->provider, ai_provider) != 0)
+			AIProviderConfig *p = (minfo->provider && *minfo->provider) ?
+				ai_provider_find_by_name(minfo->provider) : NULL;
+			if (p)
 			{
-				AIProviderConfig *p = ai_provider_find_by_name(minfo->provider);
-				if (p)
-				{
-					g_free(ai_provider);
-					ai_provider = g_strdup(p->name);
-					g_free(api_key);
-					api_key = g_strdup(p->api_key ? p->api_key : "");
-					g_free(openai_compatible_host);
-					openai_compatible_host = g_strdup(p->host ? p->host : "");
-				}
-				else
-				{
-					g_free(ai_provider);
-					ai_provider = g_strdup(minfo->provider);
-				}
+				if (g_strcmp0(minfo->provider, ai_provider) != 0)
+					ai_provider_activate(p);
+				chat_panel_set_active_model(minfo->model_name);
 			}
-			chat_panel_set_active_model(minfo->model_name);
+			else
+			{
+				/* The conversation's provider was deleted */
+				chat_panel_restore_default_provider_and_model();
+			}
 			db_free_model_info(minfo);
 		}
 		else
@@ -2133,20 +2191,32 @@ static void chat_panel_load_active_conversation(void)
 	else
 		chat_selected_attachment_ids = g_hash_table_new(g_direct_hash, g_direct_equal);
 
+	/* Only attachments of this conversation, which the attachments panel
+	 * lists (and can unselect): the last user message may be inherited from
+	 * the conversation a branch was made from */
+	GList *conv_atts = db_attachment_list_by_conversation(active_conversation_id);
+	GHashTable *conv_att_ids = g_hash_table_new(g_direct_hash, g_direct_equal);
+	for (GList *citer = conv_atts; citer != NULL; citer = citer->next)
+	{
+		AIAttachmentInfo *ainfo = (AIAttachmentInfo *)citer->data;
+		if (ainfo)
+			g_hash_table_add(conv_att_ids, GINT_TO_POINTER((gint)ainfo->id));
+	}
+
 	if (last_user_msg_id > 0)
 	{
 		GList *att_ids = db_message_get_attachment_ids(last_user_msg_id);
 		for (GList *aiter = att_ids; aiter != NULL; aiter = aiter->next)
 		{
 			gint64 *aid_ptr = (gint64 *)aiter->data;
-			if (aid_ptr)
+			if (aid_ptr && g_hash_table_contains(conv_att_ids, GINT_TO_POINTER((gint)*aid_ptr)))
 				g_hash_table_add(chat_selected_attachment_ids, GINT_TO_POINTER((gint)*aid_ptr));
 		}
 		g_list_free_full(att_ids, g_free);
 	}
+	g_hash_table_destroy(conv_att_ids);
 
 	/* Also include any newly added uncommitted attachments in this conversation */
-	GList *conv_atts = db_attachment_list_by_conversation(active_conversation_id);
 	for (GList *citer = conv_atts; citer != NULL; citer = citer->next)
 	{
 		AIAttachmentInfo *ainfo = (AIAttachmentInfo *)citer->data;
@@ -2205,20 +2275,18 @@ static void on_new_chat_clicked(GtkButton *btn, gpointer user_data)
 				{
 					if (req->db_msg_id > 0)
 						db_message_update_status(req->db_msg_id, AI_MESSAGE_STATUS_CANCELLED);
-					g_free(req->user_id);
-					g_free(req->ai_id);
-					g_free(req->message);
-					g_free(req->timestamp);
-					g_free(req->model);
-					g_free(req);
+					queued_request_free(req);
 				}
 			}
 		}
 		/* resp == 1 ("Finish in Background"): keep requests in request_queue */
 	}
 
-	/* Create brand new conversation in DB */
+	/* Create brand new conversation in DB, without a model of its own
+	 * until a message is sent or a model chosen (it follows the defaults;
+	 * db_conversation_create() records the previous chat's model) */
 	active_conversation_id = db_conversation_create("New Conversation");
+	db_conversation_set_last_model_id(active_conversation_id, 0);
 	active_session_id = active_conversation_id;
 	db_set_active_conversation_id(active_conversation_id);
 
@@ -3108,14 +3176,7 @@ static void on_chat_model_selected(GtkMenuItem *item, gpointer user_data)
 	{
 		AIProviderConfig *p = ai_provider_find_by_name(data->provider_name);
 		if (p)
-		{
-			g_free(ai_provider);
-			ai_provider = g_strdup(p->name);
-			g_free(api_key);
-			api_key = g_strdup(p->api_key ? p->api_key : "");
-			g_free(openai_compatible_host);
-			openai_compatible_host = g_strdup(p->host ? p->host : "");
-		}
+			ai_provider_activate(p);
 	}
 
 	chat_panel_set_active_model(data->model_name);
@@ -3525,15 +3586,7 @@ void chat_panel_cleanup(void)
 		while (!g_queue_is_empty(request_queue))
 		{
 			QueuedRequest *req = (QueuedRequest *)g_queue_pop_head(request_queue);
-			if (req)
-			{
-				g_free(req->user_id);
-				g_free(req->ai_id);
-				g_free(req->message);
-				g_free(req->timestamp);
-				g_free(req->model);
-				g_free(req);
-			}
+			queued_request_free(req);
 		}
 		g_queue_free(request_queue);
 		request_queue = NULL;
@@ -3561,6 +3614,14 @@ void chat_panel_cleanup(void)
 		history_panel = NULL;
 	}
 
+	/* Before the chat panel, which contains it (and frees it) */
+	if (attachments_panel)
+	{
+		gtk_widget_destroy(attachments_panel);
+		attachments_panel = NULL;
+		attachments_dialog_list_box = NULL;
+	}
+
 	if (ai_chat_panel)
 	{
 		gtk_widget_destroy(ai_chat_panel);
@@ -3575,13 +3636,6 @@ void chat_panel_cleanup(void)
 		chat_btn_add_file = NULL;
 		chat_btn_attachments = NULL;
 		chat_btn_attachments_badge = NULL;
-	}
-
-	if (attachments_panel)
-	{
-		gtk_widget_destroy(attachments_panel);
-		attachments_panel = NULL;
-		attachments_dialog_list_box = NULL;
 	}
 
 	if (chat_selected_attachment_ids)

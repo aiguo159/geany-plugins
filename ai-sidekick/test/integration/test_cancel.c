@@ -160,7 +160,9 @@ int main(int argc, char *argv[])
 	gtk_window_set_default_size(GTK_WINDOW(g_main_win), 1024, 768);
 	gtk_widget_show_all(g_main_win);
 
-	GeanyApp app = { .configdir = g_get_user_config_dir() };
+	/* A configuration directory of the test's own, not the user's */
+	gchar *tmp_config_dir = g_dir_make_tmp("ai_sidekick_cancel_XXXXXX", NULL);
+	GeanyApp app = { .configdir = tmp_config_dir };
 	GeanyMainWidgets main_widgets = {
 		.window = g_main_win,
 		.notebook = gtk_notebook_new(),

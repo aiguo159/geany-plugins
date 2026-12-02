@@ -310,10 +310,8 @@ static void on_model_row_activated(GtkListBox *box, GtkListBoxRow *row, gpointer
 	const gchar *model_id = g_object_get_data(G_OBJECT(row), "model_id");
 	if (model_id)
 	{
+		/* The dialog's choice only, applied with OK/Apply */
 		model_selector_set_active_model(sel, model_id);
-		const gchar *provider = config_widgets.current_provider ?
-			config_widgets.current_provider : ai_provider;
-		update_active_model_id(provider, model_id);
 	}
 	gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(sel->button), FALSE);
 }
@@ -345,18 +343,12 @@ static void on_model_search_activated(GtkEntry *entry, gpointer user_data)
 		if (model_id)
 		{
 			model_selector_set_active_model(sel, model_id);
-			const gchar *provider = config_widgets.current_provider ?
-				config_widgets.current_provider : ai_provider;
-			update_active_model_id(provider, model_id);
 		}
 		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(sel->button), FALSE);
 	}
 	else if (sel->filter_text && *sel->filter_text)
 	{
 		model_selector_set_active_model(sel, sel->filter_text);
-		const gchar *provider = config_widgets.current_provider ?
-			config_widgets.current_provider : ai_provider;
-		update_active_model_id(provider, sel->filter_text);
 		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(sel->button), FALSE);
 	}
 }
@@ -454,15 +446,36 @@ static void on_model_close_button_clicked(GtkButton *btn, gpointer user_data)
 	}
 }
 
+/* A model list refresh: the provider it is for, and the selector of the
+ * dialog, NULL once that is gone (the reply can come late) */
+typedef struct {
+	gchar *provider;
+	ModelSelector *sel;
+} ModelRefreshData;
+static ModelRefreshData *pending_refresh = NULL;
+
 static void on_model_refresh_done(gboolean success, const gchar *err_msg, GList *models, gpointer user_data)
 {
-	ModelSelector *sel = (ModelSelector*)user_data;
+	ModelRefreshData *data = (ModelRefreshData *)user_data;
+	if (pending_refresh == data)
+		pending_refresh = NULL;
+	if (plugin_is_cleaning_up)
+	{
+		g_free(data->provider);
+		g_free(data);
+		return;
+	}
+
+	ModelSelector *sel = data->sel;
 	if (sel && sel->refresh_button)
 		gtk_widget_set_sensitive(sel->refresh_button, TRUE);
+	/* The selector shows the models of another provider by now */
+	if (g_strcmp0(config_widgets.current_provider, data->provider) != 0)
+		sel = NULL;
 
-	const gchar *cur_pname = config_widgets.current_provider ?
-		config_widgets.current_provider : ai_provider;
-	AIProviderConfig *prov = ai_provider_find_by_name(cur_pname);
+	AIProviderConfig *prov = ai_provider_find_by_name(data->provider);
+	g_free(data->provider);
+	g_free(data);
 	if (!prov)
 		return;
 
@@ -523,7 +536,9 @@ static void on_model_refresh_done(gboolean success, const gchar *err_msg, GList 
 	else
 	{
 		prov->check_passed = FALSE;
-		GtkWidget *toplevel = (sel && sel->popup) ? gtk_widget_get_toplevel(sel->popup) : NULL;
+		if (!sel)
+			return;
+		GtkWidget *toplevel = sel->popup ? gtk_widget_get_toplevel(sel->popup) : NULL;
 		GtkWidget *warn = gtk_message_dialog_new(GTK_IS_WINDOW(toplevel) ? GTK_WINDOW(toplevel) : NULL,
 			GTK_DIALOG_MODAL,
 			GTK_MESSAGE_WARNING,
@@ -539,22 +554,25 @@ static void on_model_refresh_button_clicked(GtkButton *btn, gpointer user_data)
 {
 	(void)btn;
 	ModelSelector *sel = (ModelSelector*)user_data;
-	const gchar *cur_pname = config_widgets.current_provider ?
-		config_widgets.current_provider : ai_provider;
-	AIProviderConfig *prov = ai_provider_find_by_name(cur_pname);
+	/* The dialog's provider (not the chat's) */
+	AIProviderConfig *prov = ai_provider_find_by_name(config_widgets.current_provider);
 	if (!prov)
 		return;
 
 	if (sel->refresh_button)
 		gtk_widget_set_sensitive(sel->refresh_button, FALSE);
 
+	ModelRefreshData *data = g_new0(ModelRefreshData, 1);
+	data->provider = g_strdup(prov->name);
+	data->sel = sel;
+	pending_refresh = data;
 	ai_sidekick_check_connection_async(soup_session,
 	                                    prov->type,
 	                                    prov->api_key,
 	                                    prov->host,
 	                                    NULL,
 	                                    on_model_refresh_done,
-	                                    sel);
+	                                    data);
 }
 
 static gboolean on_popup_button_press(GtkWidget *widget, GdkEventButton *event, gpointer user_data)
@@ -847,6 +865,8 @@ static void on_model_selector_destroy(GtkWidget *widget, gpointer user_data)
 	{
 		if (config_widgets.model_selector == sel)
 			config_widgets.model_selector = NULL;
+		if (pending_refresh && pending_refresh->sel == sel)
+			pending_refresh->sel = NULL;
 
 		if (sel->popup)
 		{
@@ -1041,6 +1061,10 @@ static void reload_provider_combo(void)
 	if (!config_widgets.provider_combo)
 		return;
 
+	gchar *shown_provider = g_strdup(config_widgets.current_provider);
+	gchar *shown_model = config_widgets.model_selector ?
+		g_strdup(model_selector_get_active_model(config_widgets.model_selector)) : NULL;
+
 	GtkListStore *store = gtk_list_store_new(COMBO_NUM_COLS,
 	                                         G_TYPE_STRING,
 	                                         G_TYPE_BOOLEAN,
@@ -1050,6 +1074,11 @@ static void reload_provider_combo(void)
 	GtkTreeIter iter;
 	GtkTreeIter select_iter;
 	gboolean found_active = FALSE;
+	/* The dialog shows its own choice, first the saved default: not the
+	 * provider the chat switched to, which OK would make the default */
+	const gchar *want_provider = ai_provider_find_by_name(config_widgets.current_provider) ?
+		config_widgets.current_provider :
+		ai_provider_find_by_name(default_configured_provider) ? default_configured_provider : ai_provider;
 	GtkTreeIter first_sensitive_iter;
 	gboolean found_sensitive = FALSE;
 	gint idx = 0;
@@ -1090,7 +1119,7 @@ static void reload_provider_combo(void)
 			first_sensitive_idx = idx;
 		}
 
-		if (ai_provider && g_strcmp0(p->name, ai_provider) == 0)
+		if (want_provider && g_strcmp0(p->name, want_provider) == 0)
 		{
 			select_iter = iter;
 			found_active = TRUE;
@@ -1120,6 +1149,15 @@ static void reload_provider_combo(void)
 	g_signal_handlers_unblock_by_func(config_widgets.provider_combo, G_CALLBACK(on_provider_changed), NULL);
 
 	on_provider_changed(GTK_COMBO_BOX(config_widgets.provider_combo), NULL);
+
+	/* Same provider as before the reload: keep its model chosen in the
+	 * dialog (not applied yet) */
+	if (shown_model && config_widgets.model_selector &&
+	    g_strcmp0(shown_provider, config_widgets.current_provider) == 0 &&
+	    model_selector_has_model(config_widgets.model_selector, shown_model))
+		model_selector_set_active_model(config_widgets.model_selector, shown_model);
+	g_free(shown_provider);
+	g_free(shown_model);
 }
 
 static void on_provider_changed(GtkComboBox *widget, gpointer user_data)
@@ -1146,6 +1184,20 @@ static void on_provider_changed(GtkComboBox *widget, gpointer user_data)
 
 	if (!sensitive || !prov)
 	{
+		if (prov && gtk_combo_box_get_active(widget) == config_widgets.prev_valid_provider_idx)
+		{
+			/* Shown on purpose (the default, whose check failed): the
+			 * dialog's provider, without models to choose from; OK keeps
+			 * the default model */
+			g_free(config_widgets.current_provider);
+			config_widgets.current_provider = g_strdup(prov->name);
+			if (config_widgets.model_selector)
+			{
+				model_selector_clear(config_widgets.model_selector);
+				gtk_label_set_text(GTK_LABEL(config_widgets.model_selector->label), _("Check failed"));
+			}
+			return;
+		}
 		/* Revert to previous valid selection */
 		if (config_widgets.prev_valid_provider_idx >= 0)
 		{
@@ -1160,14 +1212,8 @@ static void on_provider_changed(GtkComboBox *widget, gpointer user_data)
 	g_free(config_widgets.current_provider);
 	config_widgets.current_provider = g_strdup(prov->name);
 
-	g_free(ai_provider);
-	ai_provider = g_strdup(prov->name);
-
-	g_free(api_key);
-	api_key = g_strdup(prov->api_key ? prov->api_key : "");
-
-	g_free(openai_compatible_host);
-	openai_compatible_host = g_strdup(prov->host ? prov->host : "");
+	/* The dialog's choice only: the chat's provider changes with OK/Apply
+	 * (see on_configure_response()) */
 
 	/* 2. Model selector: populate with allowed models */
 	if (config_widgets.model_selector)
@@ -1182,7 +1228,13 @@ static void on_provider_changed(GtkComboBox *widget, gpointer user_data)
 				model_selector_add_model(config_widgets.model_selector, m);
 		}
 
-		if (prov->selected_model && *prov->selected_model &&
+		if (g_strcmp0(prov->name, default_configured_provider) == 0 &&
+		    default_configured_model && *default_configured_model &&
+		    model_selector_has_model(config_widgets.model_selector, default_configured_model))
+		{
+			model_selector_set_active_model(config_widgets.model_selector, default_configured_model);
+		}
+		else if (prov->selected_model && *prov->selected_model &&
 		    model_selector_has_model(config_widgets.model_selector, prov->selected_model))
 		{
 			model_selector_set_active_model(config_widgets.model_selector, prov->selected_model);
@@ -1195,10 +1247,6 @@ static void on_provider_changed(GtkComboBox *widget, gpointer user_data)
 		}
 
 		model_selector_update_height(config_widgets.model_selector);
-		const gchar *cur_sel = model_selector_get_active_model(config_widgets.model_selector);
-		g_free(selected_model);
-		selected_model = g_strdup(cur_sel ? cur_sel : "");
-		update_active_model_id(prov->name, selected_model);
 	}
 }
 
@@ -1212,7 +1260,18 @@ static void on_add_button_clicked(GtkButton *btn, gpointer user_data)
 {
 	(void)user_data;
 	GtkWidget *toplevel = gtk_widget_get_toplevel(GTK_WIDGET(btn));
-	show_add_provider_dialog(GTK_WINDOW(toplevel), soup_session, on_provider_list_updated, NULL);
+	if (show_add_provider_dialog(GTK_WINDOW(toplevel), soup_session, on_provider_list_updated, NULL))
+	{
+		/* Show the added provider, if it can be used */
+		GList *last = g_list_last(provider_configs);
+		AIProviderConfig *added = last ? (AIProviderConfig *)last->data : NULL;
+		if (added && added->check_passed)
+		{
+			g_free(config_widgets.current_provider);
+			config_widgets.current_provider = g_strdup(added->name);
+			reload_provider_combo();
+		}
+	}
 }
 
 static void on_manage_button_clicked(GtkButton *btn, gpointer user_data)
@@ -1220,6 +1279,32 @@ static void on_manage_button_clicked(GtkButton *btn, gpointer user_data)
 	(void)user_data;
 	GtkWidget *toplevel = gtk_widget_get_toplevel(GTK_WIDGET(btn));
 	show_manage_providers_dialog(GTK_WINDOW(toplevel), soup_session, on_provider_list_updated, NULL);
+}
+
+/* The defaults when the dialog opened (or was last applied) */
+static gchar *pref_open_default_provider = NULL;
+static gchar *pref_open_default_model = NULL;
+
+static void remember_open_defaults(void)
+{
+	g_free(pref_open_default_provider);
+	pref_open_default_provider = g_strdup(default_configured_provider);
+	g_free(pref_open_default_model);
+	pref_open_default_model = g_strdup(default_configured_model);
+}
+
+void ai_sidekick_pref_provider_renamed(const gchar *old_name, const gchar *new_name)
+{
+	if (g_strcmp0(pref_open_default_provider, old_name) == 0)
+	{
+		g_free(pref_open_default_provider);
+		pref_open_default_provider = g_strdup(new_name);
+	}
+	if (g_strcmp0(config_widgets.current_provider, old_name) == 0)
+	{
+		g_free(config_widgets.current_provider);
+		config_widgets.current_provider = g_strdup(new_name);
+	}
 }
 
 static void on_configure_response(GtkDialog *dialog, gint response_id, gpointer user_data)
@@ -1236,6 +1321,8 @@ static void on_configure_response(GtkDialog *dialog, gint response_id, gpointer 
 		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(config_widgets.model_selector->button), FALSE);
 	}
 
+	/* Cancel: nothing to undo, the dialog changes nothing before OK/Apply
+	 * (the provider dialogs save providers added, edited or deleted) */
 	if (response_id != GTK_RESPONSE_APPLY && response_id != GTK_RESPONSE_OK)
 		return;
 
@@ -1261,6 +1348,15 @@ static void on_configure_response(GtkDialog *dialog, gint response_id, gpointer 
 	const gchar *host = prov_cfg ? (prov_cfg->host ? prov_cfg->host : "") : (openai_compatible_host ? openai_compatible_host : "");
 	const gchar *model = config_widgets.model_selector ?
 		model_selector_get_active_model(config_widgets.model_selector) : "";
+	/* The selector shows the models of the dialog's provider only */
+	if (g_strcmp0(provider, config_widgets.current_provider) != 0)
+		model = NULL;
+	/* No model shown (e.g. the default provider failed its check): keep the
+	 * default model, or the provider's */
+	if ((!model || !*model) && g_strcmp0(provider, pref_open_default_provider) == 0)
+		model = pref_open_default_model;
+	if ((!model || !*model) && prov_cfg)
+		model = prov_cfg->selected_model;
 	const gint timeout = config_widgets.timeout_spin ?
 		gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(config_widgets.timeout_spin)) : socket_timeout;
 	const guint max_resp = config_widgets.max_response_spin ?
@@ -1299,12 +1395,18 @@ static void on_configure_response(GtkDialog *dialog, gint response_id, gpointer 
 	/* Update AIProviderConfig for active provider */
 	if (prov_cfg)
 	{
-		if (model && *model)
+		/* (model can be prov_cfg->selected_model itself) */
+		if (model && *model && model != prov_cfg->selected_model)
 		{
 			g_free(prov_cfg->selected_model);
 			prov_cfg->selected_model = g_strdup(model);
 		}
 	}
+
+	/* These are the defaults now (saved as the active provider) */
+	gboolean defaults_changed = g_strcmp0(provider, pref_open_default_provider) != 0 ||
+		g_strcmp0(model, pref_open_default_model) != 0;
+	ai_sidekick_set_default_configured(provider, model);
 
 	/* Save providers collection */
 	ai_providers_save(config);
@@ -1383,7 +1485,8 @@ static void on_configure_response(GtkDialog *dialog, gint response_id, gpointer 
 		}
 	}
 
-	if (provider && *provider && config_widgets.model_selector && config_widgets.model_selector->all_models)
+	if (provider && *provider && config_widgets.model_selector && config_widgets.model_selector->all_models &&
+	    g_strcmp0(provider, config_widgets.current_provider) == 0)
 	{
 		GString *models_str = g_string_new("");
 		for (GList *l = config_widgets.model_selector->all_models; l != NULL; l = l->next)
@@ -1407,16 +1510,35 @@ static void on_configure_response(GtkDialog *dialog, gint response_id, gpointer 
 	}
 	g_key_file_free(config);
 
-	g_free(ai_provider);
-	g_free(api_key);
-	g_free(openai_compatible_host);
-	g_free(selected_model);
-	g_free(css_theme);
+	/* The chat keeps its provider and model (a conversation has its own),
+	 * unless it has no provider it can use, or the defaults changed for a
+	 * chat without a model of its own (a new conversation): then it follows
+	 * the defaults.  Decided here, as reloading the conversation is skipped
+	 * while a reply streams. */
+	gboolean chat_follows = !ai_provider_find_by_name(ai_provider) ||
+		(defaults_changed &&
+		 (active_conversation_id <= 0 || db_conversation_get_last_model_id(active_conversation_id) <= 0));
+	if (chat_follows)
+	{
+		/* key and host may be the globals themselves (no provider
+		 * config): copied before those are freed */
+		gchar *new_key = g_strdup(key ? key : "");
+		gchar *new_host = g_strdup(host ? host : "");
+		gchar *new_model = g_strdup(model ? model : "");
 
-	ai_provider = g_strdup(provider ? provider : "");
-	api_key = g_strdup(key ? key : "");
-	openai_compatible_host = g_strdup(host ? host : "");
-	selected_model = (model && *model) ? g_strdup(model) : g_strdup("");
+		g_free(ai_provider);
+		g_free(api_key);
+		g_free(openai_compatible_host);
+		g_free(selected_model);
+		ai_provider = g_strdup(provider ? provider : "");
+		api_key = new_key;
+		openai_compatible_host = new_host;
+		selected_model = new_model;
+		update_active_model_id(ai_provider, selected_model);
+		chat_panel_set_active_model(NULL);
+	}
+
+	g_free(css_theme);
 	css_theme = g_strdup(new_theme);
 
 	g_free(message_font);
@@ -1426,7 +1548,6 @@ static void on_configure_response(GtkDialog *dialog, gint response_id, gpointer 
 	g_free(math_font);
 	math_font = (new_math_font && *new_math_font) ? g_strdup(new_math_font) : NULL;
 
-	update_active_model_id(ai_provider, selected_model);
 	socket_timeout = timeout;
 	max_response_kb = max_resp;
 	highlight_math_blocks = new_highlight_math;
@@ -1437,6 +1558,9 @@ static void on_configure_response(GtkDialog *dialog, gint response_id, gpointer 
 	update_theme_menu_state();
 	reload_chat_display();
 	g_free(provider);
+
+	/* The dialog stays open after Apply, with the new defaults */
+	remember_open_defaults();
 }
 
 void save_config(void)
@@ -1449,56 +1573,41 @@ void save_config(void)
 	GKeyFile *config = g_key_file_new();
 	g_key_file_load_from_file(config, config_file, G_KEY_FILE_NONE, NULL);
 
-	AIProviderConfig *cur_p = ai_provider_find_by_name(ai_provider);
-	if (cur_p)
-	{
-		if (api_key)
-		{
-			g_free(cur_p->api_key);
-			cur_p->api_key = g_strdup(api_key);
-		}
-		if (openai_compatible_host)
-		{
-			g_free(cur_p->host);
-			cur_p->host = g_strdup(openai_compatible_host);
-		}
-		if (selected_model)
-		{
-			g_free(cur_p->selected_model);
-			cur_p->selected_model = g_strdup(selected_model);
-		}
-	}
+	/* Providers keep their own key, host and model (edited in the provider
+	 * dialogs and the preferences).  Saved as defaults are those of the
+	 * preferences, not the provider and model the chat switched to: this
+	 * runs on many UI changes (pane moves, history, theme). */
 	ai_providers_save(config);
 
-	if (ai_provider)
-		g_key_file_set_string(config, "general", "ai_provider", ai_provider);
+	gboolean has_default = ai_provider_find_by_name(default_configured_provider) != NULL;
+	const gchar *def_provider = has_default ? default_configured_provider : ai_provider;
+	const gchar *def_model = has_default ? default_configured_model : selected_model;
+	AIProviderConfig *def_p = ai_provider_find_by_name(def_provider);
+
+	if (def_provider)
+		g_key_file_set_string(config, "general", "ai_provider", def_provider);
 	else
 		g_key_file_remove_key(config, "general", "ai_provider", NULL);
 
-	if (api_key)
+	if (def_p && def_provider && *def_provider)
 	{
-		if (ai_provider && *ai_provider)
-		{
-			gchar *prov_key_name = g_strdup_printf("api_key_%s", ai_provider);
-			g_key_file_set_string(config, "general", prov_key_name, api_key);
-			g_free(prov_key_name);
-		}
+		gchar *prov_key_name = g_strdup_printf("api_key_%s", def_provider);
+		g_key_file_set_string(config, "general", prov_key_name, def_p->api_key ? def_p->api_key : "");
+		g_free(prov_key_name);
 	}
 	/* Remove obsolete legacy api_key entry if present */
 	g_key_file_remove_key(config, "general", "api_key", NULL);
-	if (openai_compatible_host)
-		g_key_file_set_string(config, "general", "openai_compatible_host", openai_compatible_host);
-	if (selected_model)
+	if (def_p)
+		g_key_file_set_string(config, "general", "openai_compatible_host", def_p->host ? def_p->host : "");
+	if (def_model)
 	{
-		g_key_file_set_string(config, "general", "selected_model", selected_model);
-		if (ai_provider && *ai_provider)
+		g_key_file_set_string(config, "general", "selected_model", def_model);
+		if (def_provider && *def_provider)
 		{
-			gchar *sel_key = g_strdup_printf("selected_model_%s", ai_provider);
-			g_key_file_set_string(config, "general", sel_key, selected_model);
+			gchar *sel_key = g_strdup_printf("selected_model_%s", def_provider);
+			g_key_file_set_string(config, "general", sel_key, def_model);
 			g_free(sel_key);
 		}
-		update_active_model_id(ai_provider, selected_model);
-		ai_sidekick_set_default_configured(ai_provider, selected_model);
 	}
 	if (css_theme)
 		g_key_file_set_string(config, "general", "css_theme", css_theme);
@@ -1574,15 +1683,8 @@ void init_configuration(void)
 	{
 		AIProviderConfig *act_p = ai_provider_find_by_name(ai_provider);
 		if (!act_p)
-		{
 			act_p = (AIProviderConfig *)provider_configs->data;
-			g_free(ai_provider);
-			ai_provider = g_strdup(act_p->name);
-		}
-		g_free(api_key);
-		api_key = g_strdup(act_p->api_key ? act_p->api_key : "");
-		g_free(openai_compatible_host);
-		openai_compatible_host = g_strdup(act_p->host ? act_p->host : "");
+		ai_provider_activate(act_p);
 		g_free(selected_model);
 		selected_model = g_strdup(act_p->selected_model ? act_p->selected_model : "");
 	}
@@ -1737,6 +1839,11 @@ void free_configuration(void)
 	g_free(default_configured_model);
 	default_configured_model = NULL;
 
+	g_free(pref_open_default_provider);
+	pref_open_default_provider = NULL;
+	g_free(pref_open_default_model);
+	pref_open_default_model = NULL;
+
 	config_file = NULL;
 	ai_provider = NULL;
 	api_key = NULL;
@@ -1768,6 +1875,9 @@ static void on_configure_vbox_destroy(GtkWidget *widget, gpointer user_data)
 {
 	(void)widget;
 	(void)user_data;
+	/* A model list refresh can still reply: no selector for it then */
+	if (pending_refresh)
+		pending_refresh->sel = NULL;
 	g_free(config_widgets.current_provider);
 	config_widgets.current_provider = NULL;
 	memset(&config_widgets, 0, sizeof(config_widgets));
@@ -1791,6 +1901,7 @@ GtkWidget *plugin_configure(GtkDialog *dialog)
 	}
 
 	config_widgets.current_provider = NULL;
+	remember_open_defaults();
 
 	GtkWidget *vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
 

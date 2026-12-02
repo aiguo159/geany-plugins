@@ -459,7 +459,7 @@ gchar *ai_sidekick_render_html_document(const gchar *markdown_body, const gchar 
 	gchar *body_html = markdown_to_html(think_html);
 	g_free(think_html);
 
-	const gchar *doc_title = title ? title : "AI-Sidekick Message Preview";
+	gchar *doc_title = g_markup_escape_text(title ? title : "AI-Sidekick Message Preview", -1);
 
 	/* Self-contained styling with MathJax & responsive clean typography */
 	const gchar *tmpl =
@@ -610,21 +610,26 @@ gchar *ai_sidekick_render_html_document(const gchar *markdown_body, const gchar 
 		"</body>\n"
 		"</html>\n";
 
-	gchar *full_html = g_strdup_printf(tmpl, doc_title, doc_title, body_html);
+	/* The scripts of the template may run, not those in the messages */
+	gchar *restricted_tmpl = ai_sidekick_html_restrict_scripts(tmpl);
+	gchar *full_html = g_strdup_printf(restricted_tmpl, doc_title, doc_title, body_html);
+	g_free(restricted_tmpl);
 	g_free(body_html);
+	g_free(doc_title);
 	return full_html;
 }
 
 gchar *ai_sidekick_render_html_conversation(GList *messages, const gchar *title)
 {
 	GString *doc = build_html_header();
-	const gchar *doc_title = (title && *title) ? title : "AI-Sidekick Chat Session";
+	gchar *doc_title = g_markup_escape_text((title && *title) ? title : "AI-Sidekick Chat Session", -1);
 
 	g_string_append_printf(doc,
 		"<div class=\"header-bar\" style=\"display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--muted-border-color, rgba(128,128,128,0.2)); padding-bottom:0.75rem; margin-bottom:1.5rem;\">\n"
 		"  <h2 style=\"margin:0; font-size:1.4rem;\">%s</h2>\n"
 		"  <span style=\"font-size:0.8rem; opacity:0.8; padding:3px 10px; border-radius:12px; border:1px solid var(--muted-border-color, rgba(128,128,128,0.3));\">AI-Sidekick View</span>\n"
 		"</div>\n", doc_title);
+	g_free(doc_title);
 
 	for (GList *iter = messages; iter != NULL; iter = iter->next)
 	{
@@ -638,8 +643,10 @@ gchar *ai_sidekick_render_html_conversation(GList *messages, const gchar *title)
 		if (msg->role == AI_ROLE_ASSISTANT)
 		{
 			role_attr = "ai";
-			model_name = db_get_model_display_name(msg->ai_model_id);
-			role_title = (model_name && *model_name) ? model_name : "AI Assistant";
+			gchar *display_name = db_get_model_display_name(msg->ai_model_id);
+			model_name = g_markup_escape_text((display_name && *display_name) ? display_name : "AI Assistant", -1);
+			g_free(display_name);
+			role_title = model_name;
 		}
 		else if (msg->role == AI_ROLE_ERROR || msg->role == 4)
 		{

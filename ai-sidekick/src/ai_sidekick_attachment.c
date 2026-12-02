@@ -303,6 +303,13 @@ AIAttachmentInfo *ai_sidekick_attachment_store_local_file(gint64 conversation_id
 		            "Source file does not exist: %s", source_path);
 		return NULL;
 	}
+	if (st.st_size > AI_ATTACHMENT_MAX_SIZE)
+	{
+		g_set_error(error, AI_ATTACHMENT_ERROR, AI_ATTACHMENT_ERROR_TOO_LARGE,
+		            "File is too large to attach (%.1f MB, the limit is %d MB): %s",
+		            st.st_size / (1024.0 * 1024.0), AI_ATTACHMENT_MAX_SIZE / (1024 * 1024), source_path);
+		return NULL;
+	}
 
 	gchar *hash = ai_sidekick_attachment_compute_file_md5(source_path, error);
 	if (!hash)
@@ -430,9 +437,35 @@ AIAttachmentInfo *ai_sidekick_attachment_store_url_sync(gint64 conversation_id,
 		return NULL;
 	}
 
+	/* Read the body as a stream, up to the size limit */
 	GError *net_err = NULL;
-	GBytes *bytes = soup_session_send_and_read(eff_session, msg, NULL, &net_err);
+	GInputStream *stream = soup_session_send(eff_session, msg, NULL, &net_err);
 	guint status_code = soup_message_get_status(msg);
+	GBytes *bytes = NULL;
+	gboolean too_large = FALSE;
+
+	if (stream && !net_err && status_code >= 200 && status_code < 300)
+	{
+		GByteArray *buf = g_byte_array_new();
+		guint8 chunk[16384];
+		gssize n;
+
+		while ((n = g_input_stream_read(stream, chunk, sizeof chunk, NULL, &net_err)) > 0)
+		{
+			if (buf->len + (gsize)n > AI_ATTACHMENT_MAX_SIZE)
+			{
+				too_large = TRUE;
+				break;
+			}
+			g_byte_array_append(buf, chunk, (guint)n);
+		}
+		bytes = g_byte_array_free_to_bytes(buf);
+	}
+	if (stream)
+	{
+		g_input_stream_close(stream, NULL, NULL);
+		g_object_unref(stream);
+	}
 
 	if (own_session)
 		g_object_unref(eff_session);
@@ -443,6 +476,14 @@ AIAttachmentInfo *ai_sidekick_attachment_store_url_sync(gint64 conversation_id,
 		g_propagate_error(error, net_err);
 		if (bytes)
 			g_bytes_unref(bytes);
+		return NULL;
+	}
+
+	if (too_large)
+	{
+		g_set_error(error, AI_ATTACHMENT_ERROR, AI_ATTACHMENT_ERROR_TOO_LARGE,
+		            "The file at %s is larger than the limit of %d MB", url, AI_ATTACHMENT_MAX_SIZE / (1024 * 1024));
+		g_bytes_unref(bytes);
 		return NULL;
 	}
 
@@ -504,12 +545,22 @@ gchar *ai_sidekick_attachment_create_readonly_temp_copy(const AIAttachmentInfo *
 		return NULL;
 	}
 
-	gchar *tmp_base = g_build_filename(g_get_tmp_dir(), "ai_sidekick_preview", NULL);
+	/* In the user's own runtime directory: a fixed directory in /tmp may
+	 * belong to another user of the machine */
+	gchar *tmp_base = g_build_filename(g_get_user_runtime_dir(), "ai_sidekick_preview", NULL);
 	g_mkdir_with_parents(tmp_base, 0700);
 
-	gchar *sub = g_strdup_printf("%u_%s", (guint)g_random_int(),
-	                             att->original_filename ? att->original_filename : "preview.txt");
+	/* The name must not lead out of the directory */
+	gchar *base_name = g_path_get_basename(att->original_filename ? att->original_filename : "");
+	if (!*base_name || strcmp(base_name, ".") == 0 || strcmp(base_name, "..") == 0 ||
+	    strcmp(base_name, G_DIR_SEPARATOR_S) == 0)
+	{
+		g_free(base_name);
+		base_name = g_strdup("preview.txt");
+	}
+	gchar *sub = g_strdup_printf("%u_%s", (guint)g_random_int(), base_name);
 	gchar *temp_path = g_build_filename(tmp_base, sub, NULL);
+	g_free(base_name);
 	g_free(tmp_base);
 	g_free(sub);
 
@@ -528,8 +579,8 @@ gchar *ai_sidekick_attachment_create_readonly_temp_copy(const AIAttachmentInfo *
 		return NULL;
 	}
 
-	/* Set read-only permissions (0444: S_IRUSR | S_IRGRP | S_IROTH) to protect file integrity */
-	g_chmod(temp_path, S_IRUSR | S_IRGRP | S_IROTH);
+	/* Read-only for the user only (0400), to protect file integrity */
+	g_chmod(temp_path, S_IRUSR);
 
 	return temp_path;
 }
@@ -615,6 +666,45 @@ gboolean ai_sidekick_attachment_delete(gint64 attachment_id, GError **error)
 	return deleted;
 }
 
+GList *ai_sidekick_attachment_parse_ids(const gchar *attach_list)
+{
+	GList *ids = NULL;
+	const gchar *p = attach_list;
+
+	while (p && *p)
+	{
+		if (g_ascii_isdigit(*p))
+		{
+			gchar *end;
+			gint64 val = g_ascii_strtoll(p, &end, 10);
+			if (val > 0)
+				ids = g_list_prepend(ids, GINT_TO_POINTER((gint)val));
+			p = end;
+		}
+		else
+			p++;
+	}
+	return g_list_reverse(ids);
+}
+
+gchar *ai_sidekick_attachment_format_for_attach_list(const gchar *attach_list)
+{
+	GList *ids = ai_sidekick_attachment_parse_ids(attach_list);
+	gchar *formatted = ai_sidekick_attachment_format_for_prompt(ids);
+
+	g_list_free(ids);
+	return formatted;
+}
+
+gchar *ai_sidekick_attachment_format_for_message(gint64 message_id)
+{
+	AIMessageInfo *msg = db_message_get(message_id);
+	gchar *formatted = msg ? ai_sidekick_attachment_format_for_attach_list(msg->attach_list) : NULL;
+
+	db_free_message_info(msg);
+	return formatted;
+}
+
 gchar *ai_sidekick_attachment_format_for_prompt(GList *attachment_ids)
 {
 	if (!attachment_ids)
@@ -625,11 +715,7 @@ gchar *ai_sidekick_attachment_format_for_prompt(GList *attachment_ids)
 
 	for (GList *iter = attachment_ids; iter != NULL; iter = iter->next)
 	{
-		gint64 att_id = 0;
-		if (sizeof(gpointer) == sizeof(gint64))
-			att_id = (gint64)(gintptr)iter->data;
-		else
-			att_id = *(gint64 *)iter->data;
+		gint64 att_id = GPOINTER_TO_INT(iter->data);
 
 		AIAttachmentInfo *att = db_attachment_get(att_id);
 		if (!att)

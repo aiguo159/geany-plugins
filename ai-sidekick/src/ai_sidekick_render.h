@@ -35,4 +35,11 @@ gboolean validate_custom_theme(const gchar *filepath);
 /* HTML header and template construction */
 GString *build_html_header(void);
 
+/* Restrict the scripts of an HTML page (template) to its own: adds a
+ * Content-Security-Policy after <head> and a random nonce to the <script>
+ * elements of 'html'; the scripts they load are trusted ('strict-dynamic').
+ * Scripts and event handlers in content inserted later do not run.  Apply
+ * it before inserting the content. */
+gchar *ai_sidekick_html_restrict_scripts(const gchar *html);
+
 #endif /* AI_SIDEKICK_RENDER_H */
