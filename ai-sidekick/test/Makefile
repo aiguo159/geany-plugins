@@ -13,9 +13,9 @@ GP_BLD ?= $(PROJECT_ROOT)/bld-geany-plugins
 
 # Default out-of-tree build directory follows project convention (bld-geany-plugins)
 ifeq ($(wildcard $(GP_BLD)),)
-BUILD_DIR ?= $(SRCDIR)/build
+BUILD_DIR ?= $(SRC_PLUGIN_DIR)/test-build
 else
-BUILD_DIR ?= $(GP_BLD)/ai-sidekick/test
+BUILD_DIR ?= $(GP_BLD)/ai-sidekick/test-build
 endif
 
 GLIB_FLAGS := $(shell PKG_CONFIG_PATH=$(PKG_CONFIG_PATH) pkg-config --cflags --libs glib-2.0 gmodule-2.0 sqlite3)

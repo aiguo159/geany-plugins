@@ -492,7 +492,10 @@ void ai_sidekick_history_panel_destroy(AIHistoryPanel *panel)
 
 	if (panel->root_widget)
 	{
+		/* Destroying it drops the container's reference, this ours (taken
+		 * with g_object_ref_sink() in ai_sidekick_history_panel_create()) */
 		gtk_widget_destroy(panel->root_widget);
+		// cppcheck-suppress doubleFree
 		g_object_unref(panel->root_widget);
 		panel->root_widget = NULL;
 	}

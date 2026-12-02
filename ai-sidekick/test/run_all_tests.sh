@@ -11,9 +11,9 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/../../.." 2>/dev/null && pwd)"
 # Resolve out-of-tree build directory following project convention
 if [ -z "${BUILD_DIR:-}" ]; then
 	if [ -d "$PROJECT_ROOT/bld-geany-plugins" ]; then
-		BUILD_DIR="$PROJECT_ROOT/bld-geany-plugins/ai-sidekick/test"
+		BUILD_DIR="$PROJECT_ROOT/bld-geany-plugins/ai-sidekick/test-build"
 	else
-		BUILD_DIR="$SCRIPT_DIR/build"
+		BUILD_DIR="$SCRIPT_DIR/../test-build"
 	fi
 fi
 
