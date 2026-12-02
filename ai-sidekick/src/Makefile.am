@@ -48,13 +48,16 @@ ai_sidekick_la_LIBADD = \
 	$(MARKDOWN_LIBS) \
 	-lsqlite3
 
-if MARKDOWN_PEG_MARKDOWN
+# AI-Sidekick always renders with the bundled peg-markdown library, for which
+# the shared Markdown pre-processing is written: libmarkdown (Discount), which
+# the Markdown plugin may use instead, renders e.g. no fenced code blocks.
+# The Markdown plugin then does not build peg-markdown, so build it here.
+PEG_MARKDOWN_LA = $(top_builddir)/markdown/peg-markdown/libpegmarkdown.la
 ai_sidekick_la_CFLAGS += -DFULL_PRICE -I$(top_srcdir)/markdown/peg-markdown
-ai_sidekick_la_LIBADD += $(top_builddir)/markdown/peg-markdown/libpegmarkdown.la
-else
-ai_sidekick_la_CFLAGS += $(LIBMARKDOWN_CFLAGS)
-ai_sidekick_la_LIBADD += $(LIBMARKDOWN_LIBS)
-endif
+ai_sidekick_la_LIBADD += $(PEG_MARKDOWN_LA)
+
+$(PEG_MARKDOWN_LA):
+	cd $(top_builddir)/markdown/peg-markdown && $(MAKE) $(AM_MAKEFLAGS) libpegmarkdown.la
 
 include $(top_srcdir)/build/cppcheck.mk
 
