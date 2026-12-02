@@ -17,10 +17,10 @@ AI-Sidekick integrates directly with Geany's C/GTK3 plugin infrastructure.
 - **SQLite3**: `sqlite3 >= 3.20` (conversation history and session persistence)
 
 ### Optional Dependencies
-- **WebKit2GTK**: `webkit2gtk-4.0` or `webkit2gtk-4.1` (optional; only needed if compiling the optional `ai_sidekick_webkit.la` loadable module for in-process rich HTML preview).
+- **WebKit2GTK**: `webkit2gtk-4.0` or `webkit2gtk-4.1` (optional: the `ai_sidekick_webkit.la` rich preview module is only built where it is available, e.g. not on Windows, where the preview opens in the web browser).
 
 ### Reused Internal Modules
-- AI-Sidekick links against table and footnote post-processors from Geany's Markdown plugin (`../../markdown/src/table_processor.c`, `../../markdown/src/footnote_processor.c`) and uses Discount (`libmarkdown`) or `peg-markdown` for markdown-to-HTML compilation.
+- AI-Sidekick converts Markdown to HTML with the shared renderer of Geany's Markdown plugin, `../../markdown/src/md_render.c` (with `math_protect.c`, `html_post_processor.c`, and for peg-markdown `table_processor.c`, `footnote_processor.c`), and its parser library: the bundled cmark-gfm (`markdown/cmark-gfm`), or peg-markdown with `--enable-peg-markdown` (a Linux-only fallback, not maintained for new features). AI-Sidekick builds the library itself when the Markdown plugin is disabled, and does not need that plugin or WebKit.
 
 ---
 
@@ -109,7 +109,7 @@ Use `install` (which replaces the file), not `cp` (which overwrites it in place)
 | `ai_sidekick_pref.c`, `.h` | Preferences dialog (`plugin_configure`), `GKeyFile` persistence (`ai-sidekick.conf`), transactional settings rollback on cancel, custom font configurations. |
 | `ai_sidekick_db.c`, `.h` | SQLite3 storage engine: manages `sessions` and `messages` tables, conversation auto-titling, message querying, and session cleanup. |
 | `ai_sidekick_history.c`, `.h` | Conversation History UI: supports 5 layout pin modes (floating modal, docked left, docked right, docked top, docked bottom), search bar, and conversation loader. |
-| `ai_sidekick_render.c`, `.h` | Markdown to HTML compiler using Discount / peg-markdown, LaTeX delimiter normalization, MathJax CDN injection, and theme template injection. |
+| `ai_sidekick_render.c`, `.h` | Markdown to HTML (with `md_render_html()` of the Markdown plugin: cmark-gfm or peg-markdown, TeX math left alone for MathJax), thinking blocks, LaTeX delimiter normalization, MathJax CDN injection, and theme template injection. |
 | `ai_sidekick_export.c`, `.h` | Exports chat sessions to Markdown or styled HTML, and launches the default system browser via `gtk_show_uri_on_window` / `xdg-open`. |
 
 ---
