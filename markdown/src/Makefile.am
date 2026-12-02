@@ -12,7 +12,9 @@ markdown_la_SOURCES = \
 	table_processor.c \
 	footnote_processor.c \
 	scroll_sync.c \
-	html_post_processor.c
+	html_post_processor.c \
+	math_protect.c \
+	md_render.c
 
 noinst_HEADERS = \
 	conf.h \
@@ -21,7 +23,9 @@ noinst_HEADERS = \
 	table_processor.h \
 	footnote_processor.h \
 	scroll_sync.h \
-	html_post_processor.h
+	html_post_processor.h \
+	math_protect.h \
+	md_render.h
 
 
 markdown_la_CFLAGS = \
@@ -36,11 +40,8 @@ markdown_la_LIBADD = \
 	$(MARKDOWN_LIBS)
 
 if MARKDOWN_PEG_MARKDOWN
-markdown_la_CFLAGS += -DFULL_PRICE -I$(top_srcdir)/markdown/peg-markdown
+markdown_la_CFLAGS += -DMD_PARSER_PEG -I$(top_srcdir)/markdown/peg-markdown
 markdown_la_LIBADD += $(top_builddir)/markdown/peg-markdown/libpegmarkdown.la
-else
-markdown_la_CFLAGS += $(LIBMARKDOWN_CFLAGS)
-markdown_la_LIBADD += $(LIBMARKDOWN_LIBS)
 endif
 
 include $(top_srcdir)/build/cppcheck.mk

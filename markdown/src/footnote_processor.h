@@ -60,6 +60,16 @@ gchar *markdown_protect_code_spans(const gchar *text, GPtrArray *spans);
 gchar *markdown_protect_links(const gchar *text, GPtrArray *spans);
 
 /**
+ * Find the parts of 'text' that are code: fenced (``` and ~~~) and indented
+ * code blocks (also in list items and block quotes) and inline code spans.
+ * Footnote, reference and math syntax must be left alone there.
+ * @param text Markdown text
+ * @return An array of strlen(text) + 1 flags, TRUE for bytes inside code,
+ *         must be freed with g_free()
+ */
+gboolean *markdown_find_code(const gchar *text);
+
+/**
  * Replace placeholders by their HTML.
  * @param text Text with placeholders, freed by this function
  * @param spans The HTML of the placeholders

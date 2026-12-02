@@ -407,11 +407,14 @@ static gint split_quote_line(const gchar *line, const gchar *end, gint base, gbo
 	return depth;
 }
 
-/* Whether [p, end) (a line without its indentation) opens or closes a code
- * fence (the parser only knows ``` fences) */
-static gboolean is_fence(const gchar *p, const gchar *end)
+/* The character of the code fence that [p, end) (a line without its
+ * indentation) opens or closes: '`' or '~' (cmark-gfm also knows ~~~
+ * fences), or 0 */
+static gchar fence_char(const gchar *p, const gchar *end)
 {
-	return end - p >= 3 && strncmp(p, "```", 3) == 0;
+	if (end - p >= 3 && (strncmp(p, "```", 3) == 0 || strncmp(p, "~~~", 3) == 0))
+		return *p;
+	return 0;
 }
 
 /* Whether [p, end) (a line at the start of its block's content) ends a
@@ -436,17 +439,13 @@ static gboolean is_line_block(const gchar *p, const gchar *end, gboolean after_t
 	return q == end;
 }
 
-/**
- * Find the parts of 'text' that are code: fenced and indented code blocks
- * (also in list items and block quotes) and inline code spans.  Footnote and
- * reference syntax must be left alone there.
- * Returns an array of strlen(text) + 1 flags, TRUE for bytes inside code.
- */
-static gboolean *find_code(const gchar *text)
+/* Find the parts of 'text' that are code (see footnote_processor.h) */
+gboolean *markdown_find_code(const gchar *text)
 {
 	gsize len = strlen(text);
 	gboolean *code = g_new0(gboolean, len + 1);
-	gboolean in_fence = FALSE;
+	/* The character of the open fence, closed by the same one */
+	gchar in_fence = 0;
 	/* The start of the text counts as following a blank line */
 	gboolean prev_blank = TRUE;
 	/* Whether the previous line is paragraph or list item text, which an
@@ -533,8 +532,8 @@ static gboolean *find_code(const gchar *text)
 		if (in_fence)
 		{
 			is_code = TRUE;
-			if (!blank && indent < code_indent && is_fence(first, end))
-				in_fence = FALSE;
+			if (!blank && indent < code_indent && fence_char(first, end) == in_fence)
+				in_fence = 0;
 		}
 		else if (blank)
 			;
@@ -552,8 +551,8 @@ static gboolean *find_code(const gchar *text)
 				code_indent = (indent / 4 + 2) * 4;
 			else if (prev_blank)
 				code_indent = (indent / 4 + 1) * 4;
-			if (is_fence(first, end))
-				in_fence = is_code = TRUE;
+			if ((in_fence = fence_char(first, end)) != 0)
+				is_code = TRUE;
 		}
 
 		if (is_code)
@@ -700,7 +699,7 @@ static gchar* footnote_processor_process_references(FootnoteProcessor *processor
 
 	GMatchInfo *match_info;
 	gint last_pos = 0;
-	gboolean *code = find_code(text);
+	gboolean *code = markdown_find_code(text);
 
 	if (g_regex_match_full(ref_regex, text, -1, 0, 0, &match_info, NULL)) {
 		do {
@@ -816,7 +815,7 @@ static gchar* footnote_processor_resolve_references(FootnoteProcessor *processor
 	GString *result = g_string_new("");
 	const gchar *text_ptr = text;
 	gint last_pos = 0;
-	gboolean *code = find_code(text);
+	gboolean *code = markdown_find_code(text);
 
 	if (g_regex_match(regex, text, 0, &match_info)) {
 		do {
@@ -876,7 +875,7 @@ static gchar* footnote_processor_extract_definitions(FootnoteProcessor *processo
 
 	GString *result = g_string_new("");
 	const gchar *ptr = text;
-	gboolean *code = find_code(text);
+	gboolean *code = markdown_find_code(text);
 
 	while (*ptr) {
 		/* Look for footnote definition start (only at the start of a line,
@@ -1111,7 +1110,7 @@ gchar* footnote_processor_process_document(const gchar *markdown_text)
 	GRegex *ref_regex = g_regex_new(FOOTNOTE_REF_PATTERN, 0, 0, NULL);
 	if (ref_regex) {
 		GMatchInfo *match_info;
-		gboolean *code = find_code(markdown_text);
+		gboolean *code = markdown_find_code(markdown_text);
 		if (g_regex_match_full(ref_regex, markdown_text, -1, 0, 0, &match_info, NULL)) {
 			do {
 				gint start_pos, end_pos;

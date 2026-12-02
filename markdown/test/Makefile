@@ -20,6 +20,9 @@ PEG_LIB ?= $(firstword $(wildcard \
 	$(PEG)/.libs/libpegmarkdown.a \
 	../../../bld-geany-plugins/markdown/peg-markdown/.libs/libpegmarkdown.a))
 
+SRC_RENDER = $(SRC)/md_render.c $(SRC)/math_protect.c $(SRC)/html_post_processor.c \
+	$(SRC)/table_processor.c $(SRC)/footnote_processor.c
+HDR_RENDER = $(SRC)/md_render.h $(SRC)/math_protect.h
 SRC_HTML = $(SRC)/html_post_processor.c
 SRC_PRE  = $(SRC)/table_processor.c $(SRC)/footnote_processor.c
 HDR_HTML = $(SRC)/html_post_processor.h
@@ -31,8 +34,10 @@ HTML_TESTS = test_anchor_ids test_heading_anchor_ids
 PEG_TESTS  = test_markdown_fixes test_index_feature
 # peg-markdown + table/footnote pre-processing
 PRE_TESTS  = test_source_lines test_preprocess
+# md_render_html() with the Markdown parser
+RENDER_TESTS = test_md_render
 
-TESTS = $(HTML_TESTS) $(PEG_TESTS) $(PRE_TESTS)
+TESTS = $(HTML_TESTS) $(PEG_TESTS) $(PRE_TESTS) $(RENDER_TESTS)
 
 .PHONY: all check clean peg-lib
 
@@ -61,6 +66,9 @@ $(PEG_TESTS): %: %.c $(PEG_LIB) | peg-lib
 
 $(PRE_TESTS): %: %.c $(SRC_PRE) $(HDR_PRE) $(PEG_LIB) | peg-lib
 	$(CC) $(CFLAGS) $(INC) -DFULL_PRICE -o $@ $< $(SRC_PRE) $(PEG_LIB) $(LIBS)
+
+$(RENDER_TESTS): %: %.c $(SRC_RENDER) $(HDR_RENDER) $(PEG_LIB) | peg-lib
+	$(CC) $(CFLAGS) $(INC) -DMD_PARSER_PEG -o $@ $< $(SRC_RENDER) $(PEG_LIB) $(LIBS)
 
 clean:
 	rm -f $(TESTS) $(addsuffix .log,$(TESTS))

@@ -34,15 +34,8 @@
 #include <gtk/gtk.h>
 #include <webkit2/webkit2.h>
 #include <geanyplugin.h>
-#ifndef FULL_PRICE
-# include <mkdio.h>
-#else
-# include "markdown_lib.h"
-#endif
-#include "table_processor.h"
-#include "footnote_processor.h"
+#include "md_render.h"
 #include "scroll_sync.h"
-#include "html_post_processor.h"
 #include "viewer.h"
 #include "conf.h"
 
@@ -876,42 +869,9 @@ count_lines(const gchar *text)
 static gchar *
 render_markdown(MarkdownViewer *self, gboolean with_lines)
 {
-	gchar *pre, *md_as_html, *anchored, *html;
-
 	refresh_text(self);
-
-	/* Footnotes and tables are converted first, keeping line numbers */
-	pre = markdown_preprocess(self->priv->text->str, with_lines);
-
-#ifndef FULL_PRICE	/* this version using Discount markdown library
-			 * is faster but may invoke endless discussions
-			 * about the GPL and licenses similar to (but the
-			 * same as) the old BSD 4-clause license being
-			 * incompatible */
-	{
-		MMIOT *doc = mkd_string(pre, strlen(pre), 0);
-		char *out = NULL;
-
-		mkd_compile(doc, 0);
-		/* Discount has no source lines: the preview falls back to
-		 * proportional scroll sync */
-		md_as_html = g_strdup((mkd_document(doc, &out) != EOF && out) ? out : "");
-		mkd_cleanup(doc);
-	}
-#else	/* this version is slower but is unquestionably GPL-friendly
-	 * and the lib also has much more readable/maintainable code */
-	md_as_html = markdown_to_string(pre, with_lines ? EXT_SOURCE_LINES : 0, HTML_FORMAT);
-	if (!md_as_html)
-		md_as_html = g_strdup("");
-#endif
-	g_free(pre);
-
-	anchored = html_process_anchor_ids(md_as_html);
-	html = html_add_heading_anchor_ids(anchored);
-	g_free(anchored);
-	g_free(md_as_html);
-
-	return html;
+	return md_render_html(self->priv->text->str,
+		(with_lines ? MD_RENDER_SOURCE_LINES : 0) | MD_RENDER_HEADING_IDS);
 }
 
 static gchar *

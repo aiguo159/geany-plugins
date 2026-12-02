@@ -27,13 +27,7 @@
 #include "ai_sidekick_pref.h"
 #include "ai_sidekick_render.h"
 
-#ifndef FULL_PRICE
-# include <mkdio.h>
-#else
-# include "markdown_lib.h"
-#endif
-#include "table_processor.h"
-#include "footnote_processor.h"
+#include "md_render.h"
 
 /* Get the full path to a theme CSS file */
 gchar *get_theme_path(const gchar *theme_name)
@@ -564,6 +558,12 @@ gchar *ai_sidekick_html_restrict_scripts(const gchar *html)
 	return g_string_free(out, FALSE);
 }
 
+/* The HTML around thinking: blocks of their own, with blank lines between
+ * them and the thinking, whose Markdown the parser converts then (in
+ * CommonMark an HTML block goes on up to a blank line) */
+#define THINK_OPEN "<details class=\"thinking-block\"><summary>🧠 Thinking Process</summary><div class=\"thinking-content\">\n\n"
+#define THINK_CLOSE "\n\n</div></details>\n\n"
+
 static gchar *render_convert_think_tags(const gchar *text)
 {
 	if (!text || !*text)
@@ -586,76 +586,37 @@ static gchar *render_convert_think_tags(const gchar *text)
 
 		if (t_start > p)
 			g_string_append_len(out, p, t_start - p);
+		/* Not in the line of text before it */
+		if (out->len > 0 && out->str[out->len - 1] != '\n')
+			g_string_append(out, "\n\n");
 
 		const gchar *t_end = strstr(t_start + 7, "</think>");
+		g_string_append(out, THINK_OPEN);
 		if (t_end)
 		{
-			g_string_append(out, "<details class=\"thinking-block\"><summary>🧠 Thinking Process</summary><div class=\"thinking-content\">");
 			g_string_append_len(out, t_start + 7, t_end - (t_start + 7));
-			g_string_append(out, "</div></details>");
+			g_string_append(out, THINK_CLOSE);
 			p = t_end + 8;
 		}
 		else
 		{
-			g_string_append(out, "<details class=\"thinking-block\"><summary>🧠 Thinking Process</summary><div class=\"thinking-content\">");
 			g_string_append(out, t_start + 7);
-			g_string_append(out, "</div></details>");
+			g_string_append(out, THINK_CLOSE);
 			break;
 		}
 	}
-
 	return g_string_free(out, FALSE);
 }
 
-/* Professional markdown-to-HTML converter with table and footnote support */
+/* Markdown to HTML (with tables, footnotes and math for MathJax, see
+ * md_render.h), the thinking of reasoning models in collapsible blocks */
 gchar *markdown_to_html(const gchar *markdown_text)
 {
 	if (!markdown_text || !*markdown_text)
-	{
 		return g_strdup("");
-	}
 
-	gchar *html_output = NULL;
-	gchar *enhanced_markdown = NULL;
-
-	/* Step 1: Pre-process tables and footnotes if needed */
-	if (footnote_processor_contains_footnotes(markdown_text) || markdown_contains_tables(markdown_text))
-	{
-		enhanced_markdown = markdown_to_html_with_tables(markdown_text, 0);
-	}
-	else
-	{
-		enhanced_markdown = g_strdup(markdown_text);
-	}
-
-	gchar *think_converted = render_convert_think_tags(enhanced_markdown);
-	g_free(enhanced_markdown);
-	enhanced_markdown = think_converted;
-
-#ifndef FULL_PRICE
-	/* Use Discount library (same as markdown plugin in fast mode) */
-	MMIOT *doc;
-	char *mkd_html;
-
-	doc = mkd_string(enhanced_markdown, strlen(enhanced_markdown), 0);
-	if (doc)
-	{
-		mkd_compile(doc, 0);
-		if (mkd_document(doc, &mkd_html) != EOF)
-		{
-			html_output = g_strdup(mkd_html);
-		}
-		mkd_cleanup(doc);
-	}
-#else
-	/* Use PEG-markdown library (same as markdown plugin in GPL mode) */
-	html_output = markdown_to_string((char*)enhanced_markdown,
-	                                 EXT_SMART,                    /* Extensions */
-	                                 HTML_FORMAT);                 /* Output format */
-#endif
-
-	g_free(enhanced_markdown);
-
-	/* Fallback to empty string if processing failed */
-	return html_output ? html_output : g_strdup("");
+	gchar *think_converted = render_convert_think_tags(markdown_text);
+	gchar *html_output = md_render_html(think_converted, MD_RENDER_SMART);
+	g_free(think_converted);
+	return html_output;
 }
