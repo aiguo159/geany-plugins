@@ -21,7 +21,8 @@ EXE_WRAPPER_64="mingw-w64-${ABI}-wine"
 # enchant, hunspell - for SpellCheck plugin
 # lua51 - for GeanyLua plugin
 # gnupg, gpgme - for GeanyPG plugin
-# libsoup3 - for UpdateChecker & GeniusPaste plugins
+# libsoup3 - for UpdateChecker, GeniusPaste & AI-Sidekick plugins
+# json-glib, sqlite3 - for AI-Sidekick plugin
 # libgit2 - for GitChangeBar plugin
 # gtkspell3 - for GeanyVC plugin
 # the rest is dependency-dependency
@@ -37,6 +38,7 @@ gpgme
 gsettings-desktop-schemas
 http-parser
 hunspell
+json-glib
 libassuan
 libgcrypt
 libgit2

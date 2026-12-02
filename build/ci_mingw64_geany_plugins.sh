@@ -180,9 +180,11 @@ install_dependencies() {
 		mingw-w64-${ARCH}-enchant \
 		mingw-w64-${ARCH}-gpgme \
 		mingw-w64-${ARCH}-gtkspell3 \
+		mingw-w64-${ARCH}-json-glib \
 		mingw-w64-${ARCH}-libgit2 \
 		mingw-w64-${ARCH}-libsoup3 \
-		mingw-w64-${ARCH}-lua51
+		mingw-w64-${ARCH}-lua51 \
+		mingw-w64-${ARCH}-sqlite3
 }
 
 

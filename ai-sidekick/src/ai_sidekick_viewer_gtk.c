@@ -554,7 +554,7 @@ static void viewer_gtk_set_hide_thoughts(gboolean hide)
 }
 
 
-static void on_open_math_in_browser(GtkButton *btn, gpointer user_data)
+static void on_open_in_browser(GtkButton *btn, gpointer user_data)
 {
 	(void)btn;
 	const gchar *message_text = (const gchar *)user_data;
@@ -1095,7 +1095,7 @@ static void viewer_gtk_append_user_message(const gchar *id_str, const gchar *raw
 	{
 		GtkWidget *browser_btn = gtk_button_new_with_label("↗ View in Browser");
 		gtk_widget_set_tooltip_text(browser_btn, "Render equations with MathJax in default web browser");
-		g_signal_connect_data(browser_btn, "clicked", G_CALLBACK(on_open_math_in_browser),
+		g_signal_connect_data(browser_btn, "clicked", G_CALLBACK(on_open_in_browser),
 		                      g_strdup(raw_text), closure_free_data, 0);
 		gtk_box_pack_end(GTK_BOX(header), browser_btn, FALSE, FALSE, 0);
 	}
@@ -1509,11 +1509,14 @@ static void viewer_gtk_finalize_ai_message(const gchar *id_str, const gchar *fin
 			gtk_widget_show(collapse_btn);
 		}
 
-		if (ai_sidekick_has_math(final_text))
+		/* The message as a web page (with its tables, highlighted code and
+		 * MathJax equations), e.g. on Windows without the WebKit preview */
 		{
 			GtkWidget *browser_btn = gtk_button_new_with_label("↗ View in Browser");
-			gtk_widget_set_tooltip_text(browser_btn, "Render equations with MathJax in default web browser");
-			g_signal_connect_data(browser_btn, "clicked", G_CALLBACK(on_open_math_in_browser),
+			gtk_widget_set_tooltip_text(browser_btn, ai_sidekick_has_math(final_text) ?
+				"Open the message in the default web browser, with the equations rendered by MathJax" :
+				"Open the message in the default web browser");
+			g_signal_connect_data(browser_btn, "clicked", G_CALLBACK(on_open_in_browser),
 			                      g_strdup(final_text), closure_free_data, 0);
 			gtk_box_pack_end(GTK_BOX(header), browser_btn, FALSE, FALSE, 0);
 			gtk_widget_show(browser_btn);

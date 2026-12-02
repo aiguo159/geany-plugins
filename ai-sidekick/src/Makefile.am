@@ -1,11 +1,16 @@
 include $(top_srcdir)/build/vars.build.mk
 plugin = ai_sidekick
 
-geanyplugins_LTLIBRARIES = ai_sidekick.la ai_sidekick_webkit.la
+geanyplugins_LTLIBRARIES = ai_sidekick.la
 
+# The optional rich preview module (WebKitGTK), loaded on demand: the
+# plugin itself uses no WebKit
+if AI_SIDEKICK_WEBKIT
+geanyplugins_LTLIBRARIES += ai_sidekick_webkit.la
+endif
 ai_sidekick_webkit_la_SOURCES = ai_sidekick_webkit.c
-ai_sidekick_webkit_la_CFLAGS = $(AM_CFLAGS) $(WEBHELPER_CFLAGS)
-ai_sidekick_webkit_la_LIBADD = $(COMMONLIBS) $(WEBHELPER_LIBS)
+ai_sidekick_webkit_la_CFLAGS = $(AM_CFLAGS) $(AI_SIDEKICK_WEBKIT_CFLAGS)
+ai_sidekick_webkit_la_LIBADD = $(COMMONLIBS) $(AI_SIDEKICK_WEBKIT_LIBS)
 
 ai_sidekick_la_SOURCES = \
 	ai_sidekick.c \
@@ -43,13 +48,10 @@ ai_sidekick_la_CPPFLAGS = \
 	-I$(top_srcdir)/markdown/src
 ai_sidekick_la_CFLAGS = \
 	$(AM_CFLAGS) \
-	$(AI_SIDEKICK_CFLAGS) \
-	$(MARKDOWN_CFLAGS)
+	$(AI_SIDEKICK_CFLAGS)
 ai_sidekick_la_LIBADD = \
 	$(COMMONLIBS) \
-	$(AI_SIDEKICK_LIBS) \
-	$(MARKDOWN_LIBS) \
-	-lsqlite3
+	$(AI_SIDEKICK_LIBS)
 
 # The Markdown parser of the Markdown plugin (see build/markdown.m4), built
 # here when that plugin is not (e.g. on Windows without WebKitGTK)
