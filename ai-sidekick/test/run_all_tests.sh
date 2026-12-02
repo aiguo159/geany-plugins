@@ -47,13 +47,27 @@ NC='\033[0m' # No Color
 
 PASSED=0
 FAILED=0
+SKIPPED=0
 TOTAL=0
+
+# Tests marked "gtk" need a display (X11 or Wayland); CI builds have none
+has_display() {
+	[ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ] ||
+		[ -S "${XDG_RUNTIME_DIR:-/nonexistent}/wayland-0" ]
+}
 
 run_test() {
 	local rel_path="$1"
 	local test_name="$2"
+	local needs="${3:-}"
 	local test_bin="$BUILD_DIR/$rel_path"
 	TOTAL=$((TOTAL + 1))
+
+	if [ "$needs" = "gtk" ] && ! has_display; then
+		printf "${BLUE}[SKIP]${NC}    %s (no display)\n\n" "$test_name"
+		SKIPPED=$((SKIPPED + 1))
+		return
+	fi
 
 	printf "${BLUE}[RUNNING]${NC} %s...\n" "$test_name"
 	if [ ! -x "$test_bin" ]; then
@@ -88,26 +102,29 @@ run_test "unit/test_markdown_features" "Markdown & Table Processing (unit)"
 run_test "unit/test_mathjax" "MathJax HTML Structure (unit)"
 run_test "unit/test_db_sessions" "SQLite DB, Model Mapping & Sessions (unit)"
 run_test "unit/test_branching" "Chat Branching & Ancestry Inheritance (unit)"
-run_test "unit/test_gtk_viewer_and_export" "GTK Viewer, Pango Markdown & Math Export (unit)"
+run_test "unit/test_gtk_viewer_and_export" "GTK Viewer, Pango Markdown & Math Export (unit)" gtk
 run_test "unit/test_attachments" "File Attachments & Deduplication (unit)"
 
 echo ""
 echo "--- 2. Integration Tests ---"
-run_test "integration/test_modular_split" "Modular Dynamic Symbol Exports (integration)"
-run_test "integration/test_improvements" "ModelSelector Popup & Close Button (integration)"
-run_test "integration/test_provider_switch" "Provider Switching & Model Isolation (integration)"
-run_test "integration/test_cancel" "Preferences Dialog Cancel Safety (integration)"
-run_test "integration/test_theme_switching" "Theme Switching & Dynamic Display Reload (integration)"
-run_test "integration/test_streaming_queue" "Streaming Response, Queue & Interactive Controls (integration)"
-run_test "integration/test_rich_viewer_fallback" "On-Demand Rich WebKit Viewer & Fallback (integration)"
-run_test "integration/test_multi_provider_management" "Multi-Provider Management & Filtering (integration)"
-run_test "integration/test_chat_history" "Chat History, Docking & Auto-Titling (integration)"
+run_test "integration/test_modular_split" "Modular Dynamic Symbol Exports (integration)" gtk
+run_test "integration/test_improvements" "ModelSelector Popup & Close Button (integration)" gtk
+run_test "integration/test_provider_switch" "Provider Switching & Model Isolation (integration)" gtk
+run_test "integration/test_cancel" "Preferences Dialog Cancel Safety (integration)" gtk
+run_test "integration/test_theme_switching" "Theme Switching & Dynamic Display Reload (integration)" gtk
+run_test "integration/test_streaming_queue" "Streaming Response, Queue & Interactive Controls (integration)" gtk
+run_test "integration/test_rich_viewer_fallback" "On-Demand Rich WebKit Viewer & Fallback (integration)" gtk
+run_test "integration/test_multi_provider_management" "Multi-Provider Management & Filtering (integration)" gtk
+run_test "integration/test_chat_history" "Chat History, Docking & Auto-Titling (integration)" gtk
 
 echo "======================================================================"
 echo "                         Test Results Summary"
 echo "======================================================================"
 printf "Total Tests Run:  %d\n" "$TOTAL"
 printf "${GREEN}Passed:           %d${NC}\n" "$PASSED"
+if [ "$SKIPPED" -gt 0 ]; then
+	printf "Skipped:          %d (no display: run them under X11/Wayland or xvfb-run)\n" "$SKIPPED"
+fi
 if [ "$FAILED" -gt 0 ]; then
 	printf "${RED}Failed:           %d${NC}\n" "$FAILED"
 	echo "======================================================================"

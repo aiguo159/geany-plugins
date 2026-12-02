@@ -45,6 +45,7 @@ All notable changes, feature additions, and key bug fixes for the AI-Sidekick Ge
 - **HTML exports and previews**: titles and model names are escaped, and a Content-Security-Policy (nonce on the page's own scripts, `'strict-dynamic'`) lets only them and the scripts they load run, not scripts, CDN scripts or event handlers in messages. The MathJax configuration of conversation exports is set before MathJax loads.
 - **Pango markup**: attachment filenames, provider names and code-block languages are escaped.
 - **Tests**: `test_cancel` uses a temporary configuration directory instead of `~/.config`; `test_attachments` removes its storage directory; new tests for Preferences (Cancel and OK without changes change nothing, a chat without its own model follows changed defaults), inherited branch points, deleting branch chains, unchanged content after reopening the database, attachments of earlier messages, and deleting the chat's and default provider in the Manage dialog.
+- **Portability / CI**: the history search no longer uses `strcasestr()` (a GNU extension, missing on Windows; the CI builds failed on it), but a UTF-8 case-folded search. `make check` runs the tests against the plugin modules of the build (not an installed copy), skips the GTK tests when there is no display (CI), and `make distcheck` passes (cleaning no longer writes to the read-only source tree).
 
 ### Removed
 - The **Grammar Check** and **Help Edit** commands of the Tools → AI-Sidekick menu: placeholders that only showed a message box.

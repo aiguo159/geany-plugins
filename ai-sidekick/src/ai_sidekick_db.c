@@ -2700,6 +2700,20 @@ static gchar *strip_thought_process_db(const gchar *text)
 	return res;
 }
 
+/* Case-insensitive substring search (strcasestr() is a GNU extension, and
+ * missing on Windows) */
+static gboolean contains_casefold(const gchar *haystack, const gchar *needle)
+{
+	gchar *h = g_utf8_validate(haystack, -1, NULL) ?
+		g_utf8_casefold(haystack, -1) : g_ascii_strdown(haystack, -1);
+	gchar *n = g_utf8_validate(needle, -1, NULL) ?
+		g_utf8_casefold(needle, -1) : g_ascii_strdown(needle, -1);
+	gboolean found = strstr(h, n) != NULL;
+	g_free(h);
+	g_free(n);
+	return found;
+}
+
 static gchar *extract_snippet_match_term(const gchar *raw_snippet)
 {
 	if (!raw_snippet)
@@ -2753,8 +2767,8 @@ static gboolean should_include_search_result(gint role, const gchar *content, co
 	gchar *th = extract_thought_process_db(content);
 	gchar *st = strip_thought_process_db(content);
 
-	gboolean in_th = (th && term && strcasestr(th, term) != NULL);
-	gboolean in_st = (st && term && strcasestr(st, term) != NULL);
+	gboolean in_th = (th && term && contains_casefold(th, term));
+	gboolean in_st = (st && term && contains_casefold(st, term));
 
 	g_free(term);
 	g_free(th);

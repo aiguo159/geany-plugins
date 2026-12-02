@@ -79,9 +79,13 @@ $(ALL_TESTS): %: $(BUILD_DIR)/%
 
 check test: all
 	@chmod +x $(SRCDIR)/run_all_tests.sh
-	@BUILD_DIR="$(BUILD_DIR)" $(SRCDIR)/run_all_tests.sh
+	@BUILD_DIR="$(BUILD_DIR)" AI_SIDEKICK_SO="$(AI_SIDEKICK_SO)" \
+		AI_SIDEKICK_WEBKIT_SO="$(AI_SIDEKICK_WEBKIT_SO)" $(SRCDIR)/run_all_tests.sh
 
 clean:
 	rm -rf $(BUILD_DIR)
-	@# Clean any historical in-tree test binaries if present
-	rm -f $(addprefix $(SRCDIR)/,$(ALL_TESTS))
+	@# Clean any historical in-tree test binaries if present (only those:
+	@# the source tree can be read-only, e.g. in "make distcheck")
+	@for f in $(addprefix $(SRCDIR)/,$(ALL_TESTS)); do \
+		if [ -e "$$f" ]; then rm -f "$$f"; fi; \
+	done
