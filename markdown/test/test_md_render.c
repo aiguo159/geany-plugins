@@ -462,6 +462,12 @@ static void test_math_boundaries(void)
 	assert_has(html, "see <a href=\"#eq\">$x$</a>.");
 	assert_has(html, "Then $V^**$ and $\\Omega X \\to *$.");
 	g_free(html);
+	/* ... nor italic math starting with a sign; a tilde range ends emphasis */
+	html = render("A share costs $20 and the return is r = 5%; the loss is *$-20$* at worst.\n\n"
+		"每月费用约 ~$5~10，共$n$个月，总计约$5n$到$10n$美元。\n", 0);
+	assert_has(html, "the loss is <em>$-20$</em> at worst.");
+	assert_has(html, "共$n$个月，总计约$5n$到$10n$美元。");
+	g_free(html);
 	/* TeX ties, subscripts and operators in emphasized math */
 #ifndef MD_PARSER_PEG
 	html = render("The mass is ~$10~\\mathrm{kg}$ here, *$f*g$* is smooth, _$x_\\infty$_ is.\n", 0);

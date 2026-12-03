@@ -1116,18 +1116,20 @@ static gboolean opens_after_markup(const gchar *text, gsize i)
  * TeX, not before $ or {, a _ not before a letter or digit */
 static gboolean closes_emphasis(const gchar *text, gsize i, gchar c, gsize len)
 {
+	gboolean command;
 	gsize n = 0;
 
 	if (i == 0 || text[i - 1] == c)
 		return FALSE;
 	while (text[i + n] == c)
 		n++;
+	command = text[i + n] == '\\' && g_ascii_isalpha(text[i + n + 1]);
 	return n >= len && !is_space(text[i - 1]) && !strchr("^_{)]}|$'\\", text[i - 1]) &&
 		text[i + n] != '$' && text[i + n] != '{' &&
-		/* (Not a tie, subscript or operator of TeX: "~$10~\\mathrm{kg}$",
-		 * "_$x_\\infty$_", "*$f*g$*") */
-		!((c == '_' || c == '~' || (c == '*' && len == 1)) &&
-		(g_ascii_isalnum(text[i + n]) || text[i + n] == '\\'));
+		/* (Not a subscript, operator or tie of TeX: "_$x_\\infty$_",
+		 * "*$f*g$*", "~$10~\\mathrm{kg}$"; but a range, "~$5~10") */
+		!((c == '_' || (c == '*' && len == 1)) && (g_ascii_isalnum(text[i + n]) || command)) &&
+		!(c == '~' && len == 1 && (g_ascii_isalpha(text[i + n]) || command));
 }
 
 /* Whether the $ at 'i' closes TeX that ends with a star ("$X \\to *$",
@@ -1139,6 +1141,17 @@ static gboolean closes_tex_star(const gchar *text, gsize i)
 
 	if (i < 2 || text[i - 1] != '*' || (text[i - 2] == '*' && (i < 3 || !strchr("^_", text[i - 3]))))
 		return FALSE;
+	/* After a single *, a $ opening italic math ("*$-20$*": the next $ on
+	 * the line is before a * and not after a space) */
+	if (text[i - 2] != '*')
+	{
+		const gchar *q;
+
+		for (q = text + i + 1; *q && *q != '\n' && *q != '$'; q++)
+			;
+		if (*q == '$' && q[1] == '*' && !is_space(q[-1]))
+			return FALSE;
+	}
 	return !g_ascii_isalnum(next) && !(next && strchr("\\({", next));
 }
 
