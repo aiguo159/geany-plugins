@@ -134,12 +134,35 @@ const gchar *md_render_parser_name(void)
 }
 #endif
 
+/* The text with a line feed for each lone carriage return (line ends of
+ * old Mac files, which the parser and the viewer take as line breaks too),
+ * or NULL if it has none */
+static gchar *normalize_line_ends(const gchar *text)
+{
+	const gchar *p;
+	gchar *copy, *q;
+
+	for (p = strchr(text, '\r'); p && p[1] == '\n'; p = strchr(p + 1, '\r'))
+		;
+	if (!p)
+		return NULL;
+	copy = g_strdup(text);
+	for (q = copy; (q = strchr(q, '\r')) != NULL; q++)
+	{
+		if (q[1] != '\n')
+			*q = '\n';
+	}
+	return copy;
+}
+
 gchar *md_render_html(const gchar *markdown, MdRenderFlags flags)
 {
 	GPtrArray *maths = g_ptr_array_new_with_free_func(g_free);
+	gchar *normalized = normalize_line_ends(markdown ? markdown : "");
 	gchar *protected, *html;
 
-	protected = markdown_protect_math(markdown ? markdown : "", maths);
+	protected = markdown_protect_math(normalized ? normalized : markdown ? markdown : "", maths);
+	g_free(normalized);
 	html = parse(protected, flags);
 	g_free(protected);
 	html = markdown_restore_math(html, maths);

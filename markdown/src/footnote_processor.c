@@ -417,6 +417,36 @@ static gchar fence_char(const gchar *p, const gchar *end)
 	return 0;
 }
 
+/* The length of the fence that opens code at [p, end), or 0: a backtick
+ * fence has no backtick after it (```x``` is inline code) */
+static gsize fence_open_len(const gchar *p, const gchar *end)
+{
+	const gchar *q = p;
+
+	if (!fence_char(p, end))
+		return 0;
+	while (q < end && *q == *p)
+		q++;
+	if (*p == '`' && memchr(q, '`', end - q))
+		return 0;
+	return q - p;
+}
+
+/* Whether [p, end) closes the code of a fence of 'c' and length 'len': at
+ * least as long, with nothing after it */
+static gboolean fence_closes(const gchar *p, const gchar *end, gchar c, gsize len)
+{
+	const gchar *q = p;
+
+	while (q < end && *q == c)
+		q++;
+	if ((gsize) (q - p) < len)
+		return FALSE;
+	while (q < end && (*q == ' ' || *q == '\t'))
+		q++;
+	return q == end;
+}
+
 /* Whether [p, end) (a line at the start of its block's content) ends a
  * block of its own, after which an indented line starts a code block as
  * after a blank line: an ATX heading, or a setext underline below text,
@@ -446,6 +476,7 @@ gboolean *markdown_find_code(const gchar *text)
 	gboolean *code = g_new0(gboolean, len + 1);
 	/* The character of the open fence, closed by the same one */
 	gchar in_fence = 0;
+	gsize fence_len = 0;
 	/* The start of the text counts as following a blank line */
 	gboolean prev_blank = TRUE;
 	/* Whether the previous line is paragraph or list item text, which an
@@ -532,7 +563,7 @@ gboolean *markdown_find_code(const gchar *text)
 		if (in_fence)
 		{
 			is_code = TRUE;
-			if (!blank && indent < code_indent && fence_char(first, end) == in_fence)
+			if (!blank && indent < code_indent && fence_closes(first, end, in_fence, fence_len))
 				in_fence = 0;
 		}
 		else if (blank)
@@ -547,12 +578,24 @@ gboolean *markdown_find_code(const gchar *text)
 			/* A list item opens a nesting level; other blocks after a blank
 			 * line belong to the list item their indentation belongs to,
 			 * or to no list if not indented */
+			const gchar *content = first;
+
 			if (is_list_item(first, end))
 				code_indent = (indent / 4 + 2) * 4;
 			else if (prev_blank)
 				code_indent = (indent / 4 + 1) * 4;
-			if ((in_fence = fence_char(first, end)) != 0)
+			/* A fence may open on the line of a list item ("- ```sh") */
+			while (is_list_item(content, end))
+			{
+				content += strcspn(content, " \t");
+				while (content < end && (*content == ' ' || *content == '\t'))
+					content++;
+			}
+			if ((fence_len = fence_open_len(content, end)) > 0)
+			{
+				in_fence = *content;
 				is_code = TRUE;
+			}
 		}
 
 		if (is_code)
