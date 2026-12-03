@@ -257,13 +257,62 @@ static gboolean starts_block(const gchar *p)
 	return FALSE;
 }
 
+/* The end of the link destination "(...)" at p (before 'end'): without
+ * spaces or brackets (which keeps a search for them linear), with
+ * balanced parentheses; or NULL */
+static const gchar *destination_end(const gchar *p, const gchar *end)
+{
+	gint depth = 0;
+
+	for (; p < end; p++)
+	{
+		if (*p == '\\' && p + 1 < end)
+			p++;
+		else if (is_space(*p) || *p == '[' || *p == ']')
+			return NULL;
+		else if (*p == '(')
+			depth++;
+		else if (*p == ')' && --depth == 0)
+			return p + 1;
+	}
+	return NULL;
+}
+
+/* Whether [p, end) is links only ("[1](#ref-1), [2](#ref-2)") */
+static gboolean is_links(const gchar *p, const gchar *end)
+{
+	while (p < end)
+	{
+		gint depth = 0;
+
+		if (*p != '[')
+			return FALSE;
+		/* The text, up to its ] */
+		for (; p < end; p++)
+		{
+			if (*p == '\\' && p + 1 < end)
+				p++;
+			else if (*p == '[')
+				depth++;
+			else if (*p == ']' && --depth == 0)
+				break;
+		}
+		if (p + 1 >= end || p[1] != '(' || !(p = destination_end(p + 1, end)))
+			return FALSE;
+		while (p < end && (is_space(*p) || *p == ',' || *p == ';'))
+			p++;
+	}
+	return TRUE;
+}
+
 /* Whether math between \[ \] looks like TeX, not like brackets escaped in
- * Markdown ("see \[1\]", "\[[1](#ref-1)\]") */
+ * Markdown ("see \[1\]", "\[[1](#ref-1)\]", "\[see [the API](#new-api)\]"):
+ * with a TeX character outside of link destinations, and not links only
+ * (as "[X,Y](f) = ..." is TeX) */
 static gboolean looks_like_tex(const gchar *content, gsize len)
 {
 	gsize i;
 
-	/* A link */
 	while (len > 0 && is_space(*content))
 	{
 		content++;
@@ -271,10 +320,20 @@ static gboolean looks_like_tex(const gchar *content, gsize len)
 	}
 	while (len > 0 && is_space(content[len - 1]))
 		len--;
-	if (len > 3 && content[0] == '[' && content[len - 1] == ')' && g_strstr_len(content, len, "]("))
+	if (len > 3 && is_links(content, content + len))
 		return FALSE;
 	for (i = 0; i < len; i++)
 	{
+		if (content[i] == ']' && i + 1 < len && content[i + 1] == '(')
+		{
+			const gchar *d = destination_end(content + i + 1, content + len);
+
+			if (d)
+			{
+				i = d - content - 1;
+				continue;
+			}
+		}
 		if (content[i] && strchr("\\^_{}=<>+-*/", content[i]))
 			return TRUE;
 	}
@@ -563,11 +622,35 @@ static gboolean is_bare_url(const gchar *text, gsize i)
 
 /* The end of a link destination (and title) at 'i' ("](...)"), with
  * balanced parentheses, in the paragraph, or 0.  *no_math receives whether
- * it is no math: with a math delimiter in it ("?$top=5") or a URL (math
- * does not go over a link, "\[[RFC](http://...)\]"), not otherwise ("](" can
- * be in math, as in "$F[f](x)$").  If it is no link, a bare URL in it with
+ * it is no math: with a math delimiter in it ("?$top=5"), a URL or a local
+ * destination (math does not go over a link, "\[[RFC](http://...)\]"), not
+ * otherwise ("](" can be in math, as in "$F[f](x)$").  If it is no link, a bare URL in it with
  * a math delimiter may go on after it: up to its end then.  The searches
  * end at the next "](" (also escaped), which keeps them linear. */
+/* Whether the link destination [p, end) (with its title) is local:
+ * "#anchor", "./x", "../x", "x.md", "x.png#y" (else it could be math, as
+ * "$F[f](x)$") */
+static gboolean is_local_destination(const gchar *p, const gchar *end)
+{
+	const gchar *stop = p, *hash, *q;
+
+	if (p < end && *p == '<')
+		p++;
+	while (stop < end && !is_space(*stop) && *stop != '>')
+		stop++;
+	if (stop == p)
+		return FALSE;
+	if (*p == '#' || (stop - p >= 2 && strncmp(p, "./", 2) == 0) ||
+		(stop - p >= 3 && strncmp(p, "../", 3) == 0))
+		return TRUE;
+	/* A file name extension of letters */
+	if ((hash = memchr(p, '#', stop - p)) != NULL)
+		stop = hash;
+	for (q = stop; q > p && g_ascii_isalpha(q[-1]); q--)
+		;
+	return stop - q >= 1 && stop - q <= 5 && q > p + 1 && q[-1] == '.';
+}
+
 static gsize link_destination_end(const gchar *text, gsize i, gboolean *no_math)
 {
 	gboolean delimiter = FALSE, url = FALSE;
@@ -594,7 +677,7 @@ static gsize link_destination_end(const gchar *text, gsize i, gboolean *no_math)
 	}
 	if (!text[j] || text[j] != ')' || depth != 0)
 		return 0;
-	*no_math = delimiter || url;
+	*no_math = delimiter || url || is_local_destination(text + i + 2, text + j);
 	for (j++; delimiter && url && text[j] && !is_space(text[j]) && text[j] != '<' &&
 		!(text[j] == ']' && text[j + 1] == '('); j++)
 		;

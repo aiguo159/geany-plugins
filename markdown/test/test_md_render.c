@@ -400,6 +400,16 @@ static void test_math_boundaries(void)
 	assert_has(html, "<a href=\"https://example.com/plan\">说明</a>。设$n$为月数，总价为$9.99n$。");
 	g_free(html);
 
+	/* ... nor over a local link; links only in escaped brackets are no
+	 * math, TeX like a link is */
+	html = render("月费$9.99，参见[说明](#plan)。设$n$为月数，总价为$9.99n$。\n\n"
+		"\\[Deprecated: use [the new API](#new-api) instead\\]\n\n"
+		"\\[ [X, Y](f) = X(Y(f)) - Y(X(f)) \\] and \\[ [T_a f](x) = f(x - a) \\], $[0,1](x)$\n", 0);
+	assert_has(html, "<a href=\"#plan\">说明</a>。设$n$为月数");
+	assert_has(html, "[Deprecated: use <a href=\"#new-api\">the new API</a> instead]");
+	assert_has(html, "\\[ [X, Y](f) = X(Y(f)) - Y(X(f)) \\] and \\[ [T_a f](x) = f(x - a) \\], $[0,1](x)$");
+	g_free(html);
+
 	/* A single * on both sides of math is emphasis */
 #ifndef MD_PARSER_PEG
 	html = render("the *$n$*th term\n", 0);
