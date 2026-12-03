@@ -28,6 +28,7 @@
 #include "ai_sidekick_render.h"
 
 #include "md_render.h"
+#include "footnote_processor.h"
 
 /* Get the full path to a theme CSS file */
 gchar *get_theme_path(const gchar *theme_name)
@@ -352,7 +353,7 @@ GString *build_html_header(void)
 		"  /* Thinking block styles */"
 		"  .thinking-block { margin: 0.5rem 0 1rem 0; padding: 0.5rem 0.8rem; background: rgba(128, 128, 128, 0.08); border-left: 3px solid var(--muted-color, #888); border-radius: 4px; font-size: 0.9em; }"
 		"  .thinking-block summary { cursor: pointer; font-weight: 600; color: var(--muted-color, #888); user-select: none; margin-bottom: 0.4rem; }"
-		"  .thinking-content { font-style: italic; color: var(--muted-color, #888); white-space: pre-wrap; }"
+		"  .thinking-content { font-style: italic; color: var(--muted-color, #888); }"
 		"  mjx-container[jax='CHTML'][display='true'] { margin: 0.5em 0 !important; }"
 		"  .math-block { margin: 0.5em 0; }"
 		"</style>");
@@ -558,65 +559,72 @@ gchar *ai_sidekick_html_restrict_scripts(const gchar *html)
 	return g_string_free(out, FALSE);
 }
 
-/* The HTML around thinking: blocks of their own, with blank lines between
- * them and the thinking, whose Markdown the parser converts then (in
- * CommonMark an HTML block goes on up to a blank line) */
-#define THINK_OPEN "<details class=\"thinking-block\"><summary>🧠 Thinking Process</summary><div class=\"thinking-content\">\n\n"
-#define THINK_CLOSE "\n\n</div></details>\n\n"
+/* The HTML around the thinking of reasoning models */
+#define THINK_OPEN "<details class=\"thinking-block\"><summary>🧠 Thinking Process</summary><div class=\"thinking-content\">\n"
+#define THINK_CLOSE "</div></details>\n"
 
-static gchar *render_convert_think_tags(const gchar *text)
+static void append_rendered(GString *out, const gchar *markdown, gsize len)
 {
-	if (!text || !*text)
-		return g_strdup("");
+	gchar *text = g_strndup(markdown, len);
+	gchar *html = md_render_html(text, MD_RENDER_SMART);
 
-	if (!strstr(text, "<think>"))
-		return g_strdup(text);
+	g_string_append(out, html);
+	g_free(html);
+	g_free(text);
+}
 
-	GString *out = g_string_sized_new(strlen(text) + 128);
-	const gchar *p = text;
+/* The first <think> in 'text' that is not in code (as in an answer showing
+ * the output of a reasoning model), or NULL */
+static const gchar *find_think(const gchar *text)
+{
+	const gchar *t = strstr(text, "<think>");
+	gboolean *code;
 
-	while (*p)
-	{
-		const gchar *t_start = strstr(p, "<think>");
-		if (!t_start)
-		{
-			g_string_append(out, p);
-			break;
-		}
-
-		if (t_start > p)
-			g_string_append_len(out, p, t_start - p);
-		/* Not in the line of text before it */
-		if (out->len > 0 && out->str[out->len - 1] != '\n')
-			g_string_append(out, "\n\n");
-
-		const gchar *t_end = strstr(t_start + 7, "</think>");
-		g_string_append(out, THINK_OPEN);
-		if (t_end)
-		{
-			g_string_append_len(out, t_start + 7, t_end - (t_start + 7));
-			g_string_append(out, THINK_CLOSE);
-			p = t_end + 8;
-		}
-		else
-		{
-			g_string_append(out, t_start + 7);
-			g_string_append(out, THINK_CLOSE);
-			break;
-		}
-	}
-	return g_string_free(out, FALSE);
+	if (!t)
+		return NULL;
+	code = markdown_find_code(text);
+	while (t && code[t - text])
+		t = strstr(t + 1, "<think>");
+	g_free(code);
+	return t;
 }
 
 /* Markdown to HTML (with tables, footnotes and math for MathJax, see
- * md_render.h), the thinking of reasoning models in collapsible blocks */
+ * md_render.h), the thinking of reasoning models (<think>...</think>) in
+ * collapsible blocks.  The thinking and the text around it are documents
+ * of their own: a code fence the thinking leaves open cannot take in the
+ * answer. */
 gchar *markdown_to_html(const gchar *markdown_text)
 {
+	GString *out;
+	const gchar *p;
+
 	if (!markdown_text || !*markdown_text)
 		return g_strdup("");
+	if (!find_think(markdown_text))
+		return md_render_html(markdown_text, MD_RENDER_SMART);
 
-	gchar *think_converted = render_convert_think_tags(markdown_text);
-	gchar *html_output = md_render_html(think_converted, MD_RENDER_SMART);
-	g_free(think_converted);
-	return html_output;
+	out = g_string_sized_new(strlen(markdown_text) * 2);
+	p = markdown_text;
+	while (*p)
+	{
+		const gchar *t_start = find_think(p), *t_end;
+
+		if (!t_start)
+		{
+			append_rendered(out, p, strlen(p));
+			break;
+		}
+		if (t_start > p)
+			append_rendered(out, p, t_start - p);
+		t_start += strlen("<think>");
+		t_end = strstr(t_start, "</think>");
+		g_string_append(out, THINK_OPEN);
+		append_rendered(out, t_start, t_end ? (gsize) (t_end - t_start) : strlen(t_start));
+		g_string_append(out, THINK_CLOSE);
+		if (!t_end)
+			break;
+		p = t_end + strlen("</think>");
+	}
+	return g_string_free(out, FALSE);
 }

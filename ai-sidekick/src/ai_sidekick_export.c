@@ -114,7 +114,8 @@ gchar *ai_sidekick_normalize_thought_math(const gchar *text)
 	if (!text || !*text)
 		return g_strdup("");
 
-	/* 1. Normalize \[ ... \] -> $$ ... $$ and \( ... \) -> $ ... $ */
+	/* 1. Normalize \[ ... \] -> $$ ... $$ (\( ... \) stays: as $ ... $, it
+	 * could pair with the $ of a price) */
 	GString *step1 = g_string_sized_new(strlen(text) + 64);
 	const gchar *p = text;
 	while (*p)
@@ -133,20 +134,6 @@ gchar *ai_sidekick_normalize_thought_math(const gchar *text)
 				continue;
 			}
 		}
-		if (*p == '\\' && *(p + 1) == '(')
-		{
-			const gchar *end = strstr(p + 2, "\\)");
-			if (end)
-			{
-				g_string_append_c(step1, '$');
-				p += 2;
-				while (p < end)
-					g_string_append_c(step1, *p++);
-				g_string_append_c(step1, '$');
-				p = end + 2;
-				continue;
-			}
-		}
 		g_string_append_c(step1, *p++);
 	}
 
@@ -161,7 +148,7 @@ gchar *ai_sidekick_normalize_thought_math(const gchar *text)
 		gchar *trimmed = g_strstrip(g_strdup(line));
 
 		gboolean has_display_math = (strstr(line, "$$") != NULL);
-		gboolean has_inline_math = (strchr(line, '$') != NULL);
+		gboolean has_inline_math = (strchr(line, '$') != NULL || strstr(line, "\\(") != NULL);
 
 		/* Standalone LaTeX formula line */
 		if (!has_display_math && !has_inline_math && *trimmed)
@@ -211,9 +198,25 @@ gchar *ai_sidekick_normalize_thought_math(const gchar *text)
 			g_string_append_c(out, '\n');
 
 		const gchar *cur = line;
-		gboolean in_dollar = FALSE;
+		gboolean in_dollar = FALSE, in_paren = FALSE;
 		while (*cur)
 		{
+			/* \( ... \): math already */
+			if (*cur == '\\' && (*(cur + 1) == '(' || *(cur + 1) == ')'))
+			{
+				in_paren = *(cur + 1) == '(';
+				g_string_append_len(out, cur, 2);
+				cur += 2;
+				continue;
+			}
+			/* An escaped \$ is no delimiter (also in a text normalized
+			 * before, which the views normalize again) */
+			if (*cur == '\\' && *(cur + 1) == '$')
+			{
+				g_string_append_len(out, cur, 2);
+				cur += 2;
+				continue;
+			}
 			if (*cur == '$')
 			{
 				if (*(cur + 1) == '$')
@@ -229,7 +232,7 @@ gchar *ai_sidekick_normalize_thought_math(const gchar *text)
 				continue;
 			}
 
-			if (!in_dollar && *cur == '\\')
+			if (!in_dollar && !in_paren && *cur == '\\')
 			{
 				size_t cmd_len = 0;
 				if (is_latex_cmd_name(cur + 1, &cmd_len))
@@ -241,6 +244,10 @@ gchar *ai_sidekick_normalize_thought_math(const gchar *text)
 					int brace_depth = 0;
 					while (*cur)
 					{
+						/* Not into math there is ($, \( ... \)) */
+						if (brace_depth == 0 && cur > m_start &&
+							((*cur == '$' && cur[-1] != '\\') || (*cur == '\\' && *(cur + 1) == '(')))
+							break;
 						if (*cur == '{')
 							brace_depth++;
 						else if (*cur == '}')
@@ -279,8 +286,17 @@ gchar *ai_sidekick_normalize_thought_math(const gchar *text)
 						}
 						cur++;
 					}
-					g_string_append_len(out, m_start, cur - m_start);
-					g_string_append(out, delim);
+					{
+						/* Without the blanks before where it ended (a $
+						 * after a blank does not close math) */
+						const gchar *m_end = cur;
+
+						while (m_end > m_start && g_ascii_isspace(m_end[-1]))
+							m_end--;
+						g_string_append_len(out, m_start, m_end - m_start);
+						g_string_append(out, delim);
+						g_string_append_len(out, m_end, cur - m_end);
+					}
 					continue;
 				}
 			}
@@ -292,6 +308,23 @@ gchar *ai_sidekick_normalize_thought_math(const gchar *text)
 	return g_string_free(out, FALSE);
 }
 
+/* Append the inline math [start, end) as \(...\) (as $...$, it could pair
+ * with a $ of a price in the text); FALSE (nothing appended) if it is
+ * empty */
+static gboolean append_inline_math(GString *out, const gchar *start, const gchar *end)
+{
+	const gchar *p;
+
+	for (p = start; p < end && g_ascii_isspace(*p); p++)
+		;
+	if (p == end)
+		return FALSE;
+	g_string_append(out, "\\(");
+	g_string_append_len(out, start, end - start);
+	g_string_append(out, "\\)");
+	return TRUE;
+}
+
 gchar *ai_sidekick_normalize_math_delimiters(const gchar *text)
 {
 	if (!text || !*text)
@@ -300,6 +333,9 @@ gchar *ai_sidekick_normalize_math_delimiters(const gchar *text)
 	GString *out = g_string_sized_new(strlen(text) + 64);
 	const gchar *p = text;
 	gboolean in_code_block = FALSE;
+	/* Where the search for the end of a code span of 1 or 2 backticks
+	 * failed: one starting before there fails too */
+	const gchar *span_fail[3] = { NULL, NULL, NULL };
 
 	while (*p)
 	{
@@ -316,6 +352,45 @@ gchar *ai_sidekick_normalize_math_delimiters(const gchar *text)
 		if (in_code_block)
 		{
 			g_string_append_c(out, *p++);
+			continue;
+		}
+
+		/* An inline code span (up to as many backticks in its paragraph):
+		 * unchanged too */
+		if (*p == '`')
+		{
+			gsize n = *(p + 1) == '`' ? 2 : 1;
+			const gchar *q, *close = NULL;
+
+			if (!span_fail[n] || p >= span_fail[n])
+			{
+				for (q = p + n; *q; q++)
+				{
+					gsize m = 0;
+
+					/* Not over a blank line or a code fence */
+					if (*q == '\n' && (*(q + 1 + strspn(q + 1, " \t")) == '\n' ||
+						strncmp(q + 1 + strspn(q + 1, " \t"), "```", 3) == 0 ||
+						strncmp(q + 1 + strspn(q + 1, " \t"), "~~~", 3) == 0))
+						break;
+					if (*q != '`')
+						continue;
+					while (q[m] == '`')
+						m++;
+					if (m == n)
+					{
+						close = q + m;
+						break;
+					}
+					q += m - 1;
+				}
+				if (!close)
+					span_fail[n] = q;
+			}
+			if (!close)
+				close = p + n;
+			g_string_append_len(out, p, close - p);
+			p = close;
 			continue;
 		}
 
@@ -364,37 +439,13 @@ gchar *ai_sidekick_normalize_math_delimiters(const gchar *text)
 			}
 		}
 
-		/* Inline math: \( ... \) -> $ ... $ */
-		if (*p == '\\' && *(p + 1) == '(')
-		{
-			const gchar *end = strstr(p + 2, "\\)");
-			if (end)
-			{
-				g_string_append_c(out, '$');
-				p += 2;
-				while (p < end)
-				{
-					g_string_append_c(out, *p++);
-				}
-				g_string_append_c(out, '$');
-				p = end + 2;
-				continue;
-			}
-		}
-
-		/* Alternative inline math with \' ... \' */
+		/* Inline math: \' ... \' -> \( ... \) (which stays), in a line */
 		if (*p == '\\' && *(p + 1) == '\'')
 		{
-			const gchar *end = strstr(p + 2, "\\'");
-			if (end && end > p + 2)
+			const gchar *end = g_strstr_len(p + 2, strcspn(p + 2, "\n"), "\\'");
+
+			if (end && append_inline_math(out, p + 2, end))
 			{
-				g_string_append_c(out, '$');
-				p += 2;
-				while (p < end)
-				{
-					g_string_append_c(out, *p++);
-				}
-				g_string_append_c(out, '$');
 				p = end + 2;
 				continue;
 			}
@@ -406,58 +457,12 @@ gchar *ai_sidekick_normalize_math_delimiters(const gchar *text)
 	return g_string_free(out, FALSE);
 }
 
-static gchar *convert_think_tags_to_html(const gchar *text)
-{
-	if (!text || !*text)
-		return g_strdup("");
-
-	if (!strstr(text, "<think>"))
-		return g_strdup(text);
-
-	GString *out = g_string_sized_new(strlen(text) + 128);
-	const gchar *p = text;
-
-	while (*p)
-	{
-		const gchar *t_start = strstr(p, "<think>");
-		if (!t_start)
-		{
-			g_string_append(out, p);
-			break;
-		}
-
-		if (t_start > p)
-			g_string_append_len(out, p, t_start - p);
-
-		const gchar *t_end = strstr(t_start + 7, "</think>");
-		if (t_end)
-		{
-			g_string_append(out, "<details class=\"thinking-block\"><summary>🧠 Thinking Process</summary><div class=\"thinking-content\">");
-			g_string_append_len(out, t_start + 7, t_end - (t_start + 7));
-			g_string_append(out, "</div></details>");
-			p = t_end + 8;
-		}
-		else
-		{
-			/* Unclosed <think> tag */
-			g_string_append(out, "<details class=\"thinking-block\"><summary>🧠 Thinking Process</summary><div class=\"thinking-content\">");
-			g_string_append(out, t_start + 7);
-			g_string_append(out, "</div></details>");
-			break;
-		}
-	}
-
-	return g_string_free(out, FALSE);
-}
-
 gchar *ai_sidekick_render_html_document(const gchar *markdown_body, const gchar *title)
 {
+	/* markdown_to_html() also puts the thinking into collapsible blocks */
 	gchar *norm_math = ai_sidekick_normalize_math_delimiters(markdown_body ? markdown_body : "");
-	gchar *think_html = convert_think_tags_to_html(norm_math);
+	gchar *body_html = markdown_to_html(norm_math);
 	g_free(norm_math);
-
-	gchar *body_html = markdown_to_html(think_html);
-	g_free(think_html);
 
 	gchar *doc_title = g_markup_escape_text(title ? title : "AI-Sidekick Message Preview", -1);
 
@@ -582,7 +587,6 @@ gchar *ai_sidekick_render_html_document(const gchar *markdown_body, const gchar 
 		"    .thinking-content {\n"
 		"      font-style: italic;\n"
 		"      opacity: 0.85;\n"
-		"      white-space: pre-wrap;\n"
 		"    }\n"
 		"  </style>\n"
 		"  <!-- MathJax for rendering TeX / LaTeX equations -->\n"
@@ -670,11 +674,8 @@ gchar *ai_sidekick_render_html_conversation(GList *messages, const gchar *title)
 			status_badge = g_strdup("");
 
 		gchar *norm_math = ai_sidekick_normalize_math_delimiters(msg->content ? msg->content : "");
-		gchar *think_html = convert_think_tags_to_html(norm_math);
+		gchar *body_html = markdown_to_html(norm_math);
 		g_free(norm_math);
-
-		gchar *body_html = markdown_to_html(think_html);
-		g_free(think_html);
 
 		g_string_append_printf(doc,
 			"<article data-role=\"%s\" id=\"msg-%lld\">\n"

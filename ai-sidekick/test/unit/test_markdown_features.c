@@ -5,6 +5,8 @@
 
 typedef gchar* (*MarkdownToHtmlFunc)(const gchar *);
 static MarkdownToHtmlFunc real_markdown_to_html = NULL;
+typedef gchar* (*RenderDocumentFunc)(const gchar *, const gchar *);
+static RenderDocumentFunc real_render_html_document = NULL;
 
 /* Use the actual markdown_to_html exported by ai_sidekick plugin */
 static gchar* professional_markdown_to_html(const gchar *markdown_text)
@@ -35,6 +37,8 @@ static gchar* professional_markdown_to_html(const gchar *markdown_text)
 			fprintf(stderr, "Failed to load ai_sidekick.so: %s\n", g_module_error());
 			return g_strdup("");
 		}
+		/* The page of View in Browser, export and the rich preview */
+		g_module_symbol(mod, "ai_sidekick_render_html_document", (gpointer *)&real_render_html_document);
 		if (!g_module_symbol(mod, "markdown_to_html", (gpointer *)&real_markdown_to_html))
 		{
 			fprintf(stderr, "Failed to resolve symbol markdown_to_html: %s\n", g_module_error());
@@ -109,6 +113,50 @@ int main(void)
 	g_assert(strstr(result4, "<div class=\"thinking-content\">") != NULL);
 	g_assert(strstr(result4, "Step 1: Check inputs") != NULL);
 	g_free(result4);
+
+	/* Test 5: the same in the page of View in Browser and the export: the
+	 * Markdown of the thinking and of the text after it is converted */
+	g_assert(real_render_html_document != NULL);
+	gchar *result5 = real_render_html_document(
+		"<think>\nThe user asks about **sums**.\n</think>\nThe answer is **42**.\n\nMore *text*.", "T");
+	printf("✅ Test 5 - Thinking in the HTML document\n");
+	g_assert(strstr(result5, "<details class=\"thinking-block\">") != NULL);
+	g_assert(strstr(result5, "<strong>sums</strong>") != NULL);
+	g_assert(strstr(result5, "<strong>42</strong>") != NULL);
+	g_assert(strstr(result5, "<em>text</em>") != NULL);
+	g_free(result5);
+
+	/* Test 6: a code fence left open in the thinking ends with it; \( \)
+	 * in the thinking stays, a price does not pair with it */
+	gchar *result6 = real_render_html_document(
+		"<think>\nLet me write:\n```python\nprint(1)\n</think>\nThe answer is **42**.\n\n"
+		"<think>The shirt costs $20, so \\(d = 0.2\\).</think>Done.", "T");
+	printf("✅ Test 6 - Open fence and prices in the thinking\n");
+	g_assert(strstr(result6, "<strong>42</strong>") != NULL);
+	g_assert(strstr(result6, "\\(d = 0.2\\)") != NULL);
+	g_assert(strstr(result6, "costs <span>$</span>20") != NULL);
+	g_free(result6);
+
+	/* Test 7: an open fence in a list item of the thinking is closed in
+	 * it; ```x``` in a line is no fence */
+	gchar *result7 = real_render_html_document(
+		"<think>\nPlan:\n1. Write the helper:\n   ```python\n   def f(x):\n       return x\n</think>\n\n"
+		"The answer is **42**.\n\n<think>```js``` is the tag to use.</think>\nThen **43**.", "T");
+	printf("✅ Test 7 - Fences in the thinking\n");
+	g_assert(strstr(result7, "<strong>42</strong>") != NULL);
+	g_assert(strstr(result7, "<strong>43</strong>") != NULL);
+	g_assert(strstr(result7, "&lt;/div&gt;") == NULL);
+	g_free(result7);
+
+	/* Test 8: <think> in code of the answer is code */
+	gchar *result8 = real_render_html_document(
+		"The output looks like this:\n\n```text\n<think>\nreasoning\n</think>\nanswer\n```\n\n"
+		"Remove the **thinking** with `<think>` tags, e.g. $x$.", "T");
+	printf("✅ Test 8 - <think> in code\n");
+	g_assert(strstr(result8, "<details class=\"thinking-block\">") == NULL);
+	g_assert(strstr(result8, "&lt;think&gt;\nreasoning") != NULL);
+	g_assert(strstr(result8, "<strong>thinking</strong>") != NULL);
+	g_free(result8);
 
 	printf("🎉 All markdown feature tests passed successfully!\n");
 	return 0;

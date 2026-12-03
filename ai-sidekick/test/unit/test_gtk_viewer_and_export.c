@@ -132,10 +132,11 @@ static void test_math_normalization(void)
 	g_assert_cmpstr(norm1, ==, "Here is $$ f(x) = \\int_0^1 x^2 dx $$ equation.");
 	g_free(norm1);
 
-	/* Inline math \( ... \) and \' ... \' -> $ ... $ */
-	gchar *norm2 = fn_normalize_math("Given \\( a^2 + b^2 = c^2 \\) and \\' x > 0 \\' are true.");
+	/* Inline math \( ... \) stays (as $...$ it could pair with the $ of a
+	 * price), \' ... \' -> \( ... \); empty math stays */
+	gchar *norm2 = fn_normalize_math("Given \\( a^2 + b^2 = c^2 \\) and \\' x > 0 \\' at $5, \\'\\'.");
 	g_assert_nonnull(norm2);
-	g_assert_cmpstr(norm2, ==, "Given $ a^2 + b^2 = c^2 $ and $ x > 0 $ are true.");
+	g_assert_cmpstr(norm2, ==, "Given \\( a^2 + b^2 = c^2 \\) and \\( x > 0 \\) at $5, \\'\\'.");
 	g_free(norm2);
 
 	/* Code block protection: equations inside code fence must remain untouched */
@@ -150,8 +151,20 @@ static void test_math_normalization(void)
 	g_assert_nonnull(norm3);
 	g_assert_nonnull(strstr(norm3, "Normal math: $$ E=mc^2 $$"));
 	g_assert_nonnull(strstr(norm3, "char arr\\[10\\];"));
-	g_assert_nonnull(strstr(norm3, "Another inline: $ \\alpha + \\beta $"));
+	g_assert_nonnull(strstr(norm3, "Another inline: \\( \\alpha + \\beta \\)"));
 	g_free(norm3);
+
+	/* Not in inline code; \' ... \' only in a line */
+	gchar *norm4 = fn_normalize_math("Use `\\'` to escape, e.g. `'it\\'s'`, or `grep '\\[0-9\\]'`.\nA \\' quote\nand \\' another.");
+	g_assert_cmpstr(norm4, ==, "Use `\\'` to escape, e.g. `'it\\'s'`, or `grep '\\[0-9\\]'`.\nA \\' quote\nand \\' another.");
+	g_free(norm4);
+
+	/* An unpaired backtick does not reach into a code block */
+	gchar *norm5 = fn_normalize_math("MySQL quotes with backticks (`):\n```sql\nSELECT `id` FROM `users`;\n```\n"
+		"In Python:\n```python\nprint('It\\'s John\\'s')\nre.compile(r\"\\[0-9\\]+\")\n```\n");
+	g_assert_nonnull(strstr(norm5, "print('It\\'s John\\'s')"));
+	g_assert_nonnull(strstr(norm5, "re.compile(r\"\\[0-9\\]+\")"));
+	g_free(norm5);
 
 	/* Empty or null strings */
 	gchar *norm_empty = fn_normalize_math("");
@@ -179,7 +192,17 @@ static void test_html_document_render(void)
 	/* Collapsible think block in HTML */
 	g_assert_nonnull(strstr(html, "<details class=\"thinking-block\">"));
 	g_assert_nonnull(strstr(html, "<summary>🧠 Thinking Process</summary>"));
-	g_assert_nonnull(strstr(html, "<div class=\"thinking-content\">Step 1: identify formula\nStep 2: substitute coefficients</div>"));
+	/* The thinking is Markdown too: a paragraph in the block */
+	{
+		const gchar *content = strstr(html, "<div class=\"thinking-content\">");
+		const gchar *step = strstr(html, "<p>Step 1: identify formula\nStep 2: substitute coefficients</p>");
+
+		g_assert_nonnull(content);
+		g_assert_nonnull(step);
+		g_assert_true(step > content);
+		g_assert_nonnull(strstr(step, "</div></details>") ? strstr(step, "</div></details>") :
+			strstr(step, "</div>\n</details>"));
+	}
 	/* Test single message with think block and boxed equation (user's exact case) */
 	const gchar *msg_case =
 		"<think>We need answer math: minimum of q</think>\n"
@@ -388,6 +411,30 @@ static void test_thought_math_normalization(void)
 	res = fn_normalize_thought_math("Final check: \\boxed{-\\frac{5}{4}}.");
 	g_assert_nonnull(strstr(res, "$$\\boxed{-\\frac{5}{4}}$$"));
 	g_free(res);
+
+	/* \( ... \) stays math, its commands are not wrapped again */
+	res = fn_normalize_thought_math("The shirt costs $20, so \\( \\frac{d}{2} \\) is it");
+	g_assert_cmpstr(res, ==, "The shirt costs $20, so \\( \\frac{d}{2} \\) is it");
+	g_free(res);
+
+	/* A bare command before \( ... \) ends there */
+	res = fn_normalize_thought_math("So \\sum_{i=1}^n i = \\(\\frac{n(n+1)}{2}\\) holds.");
+	g_assert_cmpstr(res, ==, "So $\\sum_{i=1}^n i =$ \\(\\frac{n(n+1)}{2}\\) holds.");
+	g_free(res);
+
+	/* ... not before an escaped \$ */
+	res = fn_normalize_thought_math("Total cost: 3 \\times \\$5 = \\$15.");
+	g_assert_cmpstr(res, ==, "Total cost: 3 $\\times \\$5 = \\$15$.");
+	g_free(res);
+	/* Normalized again (as the views do), it stays */
+	{
+		gchar *again = fn_normalize_thought_math("The revenue is \\text{price} = \\$5 \\times 3 per unit.");
+		gchar *twice = fn_normalize_thought_math(again);
+
+		g_assert_cmpstr(twice, ==, again);
+		g_free(twice);
+		g_free(again);
+	}
 
 	/* Full think block normalization in normalize_math_delimiters */
 	gchar *full = fn_normalize_math("<think>Let's find \\sqrt{x} and \\boxed{42}</think>The answer is 42.");
