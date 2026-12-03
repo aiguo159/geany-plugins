@@ -262,39 +262,9 @@ is_openable_uri(const gchar *uri)
 	return ok;
 }
 
-#ifdef G_OS_WIN32
-/* Whether Windows would run the file at 'path' when opening it: a program,
- * script or shortcut (as a link of a document from anywhere could point
- * to) */
-static gboolean
-is_runnable_file(const gchar *path)
-{
-	static const gchar *const extensions[] = {
-		".exe", ".com", ".bat", ".cmd", ".scr", ".pif", ".msi", ".msp", ".cpl", ".msc",
-		".lnk", ".url", ".scf", ".hta", ".jar", ".js", ".jse", ".vbs", ".vbe", ".wsf",
-		".wsh", ".ps1", ".psm1", ".reg", ".inf", ".application", ".appref-ms"
-	};
-	const gchar *dot = strrchr(path, '.');
-	gboolean runnable = FALSE;
-	guint i;
-
-	if (!dot || strpbrk(dot, "\\/"))
-		return FALSE;
-	for (i = 0; i < G_N_ELEMENTS(extensions) && !runnable; i++)
-		runnable = g_ascii_strcasecmp(dot, extensions[i]) == 0;
-	/* Also what the system runs as programs */
-	if (!runnable && g_getenv("PATHEXT")) {
-		gchar **exts = g_strsplit(g_getenv("PATHEXT"), ";", -1);
-
-		for (i = 0; exts[i] && !runnable; i++)
-			runnable = *exts[i] && g_ascii_strcasecmp(dot, exts[i]) == 0;
-		g_strfreev(exts);
-	}
-	return runnable;
-}
-#endif
-
-/* Open a link clicked in the preview */
+/* Open a link clicked in the preview: a file of a type Geany knows in
+ * Geany (documents, also scripts, which the system could run), anything
+ * else with the system's handler */
 static void
 open_link(const gchar *uri)
 {
@@ -312,24 +282,11 @@ open_link(const gchar *uri)
 			GeanyFiletype *ft = filetypes_detect_from_file(utf8_path);
 
 			g_free(utf8_path);
-			/* Open linked Markdown documents in Geany */
-			if (ft && ft->id == GEANY_FILETYPES_MARKDOWN) {
+			if (ft && ft->id != GEANY_FILETYPES_NONE) {
 				document_open_file(path, FALSE, NULL, NULL);
 				g_free(path);
 				return;
 			}
-#ifdef G_OS_WIN32
-			/* Not programs and scripts (Windows would run them): scripts
-			 * are opened in Geany */
-			if (is_runnable_file(path)) {
-				if (ft && ft->id != GEANY_FILETYPES_NONE)
-					document_open_file(path, FALSE, NULL, NULL);
-				else
-					ui_set_statusbar(TRUE, "Markdown preview: not opening the program %s", path);
-				g_free(path);
-				return;
-			}
-#endif
 		}
 		g_free(path);
 	}

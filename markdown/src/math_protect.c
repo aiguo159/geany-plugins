@@ -258,11 +258,21 @@ static gboolean starts_block(const gchar *p)
 }
 
 /* Whether math between \[ \] looks like TeX, not like brackets escaped in
- * Markdown ("see \[1\]") */
+ * Markdown ("see \[1\]", "\[[1](#ref-1)\]") */
 static gboolean looks_like_tex(const gchar *content, gsize len)
 {
 	gsize i;
 
+	/* A link */
+	while (len > 0 && is_space(*content))
+	{
+		content++;
+		len--;
+	}
+	while (len > 0 && is_space(content[len - 1]))
+		len--;
+	if (len > 3 && content[0] == '[' && content[len - 1] == ')' && g_strstr_len(content, len, "]("))
+		return FALSE;
 	for (i = 0; i < len; i++)
 	{
 		if (content[i] && strchr("\\^_{}=<>+-*/", content[i]))
@@ -552,12 +562,13 @@ static gboolean is_bare_url(const gchar *text, gsize i)
 }
 
 /* The end of a link destination (and title) at 'i' ("](...)"), with
- * balanced parentheses, in the paragraph, or 0.  *has_delimiter receives
- * whether there is a math delimiter in it ("?$top=5"): only then it is no
- * math ("](" can be in math, as in "$F[f](x)$").  If it is no link, a bare
- * URL in it may go on after it: up to its end then.  The searches end at
- * the next "](" (also escaped), which keeps them linear. */
-static gsize link_destination_end(const gchar *text, gsize i, gboolean *has_delimiter)
+ * balanced parentheses, in the paragraph, or 0.  *no_math receives whether
+ * it is no math: with a math delimiter in it ("?$top=5") or a URL (math
+ * does not go over a link, "\[[RFC](http://...)\]"), not otherwise ("](" can
+ * be in math, as in "$F[f](x)$").  If it is no link, a bare URL in it with
+ * a math delimiter may go on after it: up to its end then.  The searches
+ * end at the next "](" (also escaped), which keeps them linear. */
+static gsize link_destination_end(const gchar *text, gsize i, gboolean *no_math)
 {
 	gboolean delimiter = FALSE, url = FALSE;
 	gint depth = 0;
@@ -583,7 +594,7 @@ static gsize link_destination_end(const gchar *text, gsize i, gboolean *has_deli
 	}
 	if (!text[j] || text[j] != ')' || depth != 0)
 		return 0;
-	*has_delimiter = delimiter;
+	*no_math = delimiter || url;
 	for (j++; delimiter && url && text[j] && !is_space(text[j]) && text[j] != '<' &&
 		!(text[j] == ']' && text[j + 1] == '('); j++)
 		;
@@ -865,12 +876,12 @@ static void find_no_math(Scan *s)
 		}
 		else if (*p == ']' && p[1] == '(')
 		{
-			gboolean has_delimiter = FALSE;
+			gboolean destination_no_math = FALSE;
 
-			/* (Without a math delimiter, it is skipped: not a bare URL
-			 * either, which would go on after it) */
-			end = link_destination_end(text, i, &has_delimiter);
-			skip = !has_delimiter;
+			/* (Else it is skipped: no bare URL either, which would go on
+			 * after it) */
+			end = link_destination_end(text, i, &destination_no_math);
+			skip = !destination_no_math;
 		}
 		else if (*p == '[' && p[1] != '^' && p == block_start)
 		{

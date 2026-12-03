@@ -393,6 +393,13 @@ static void test_math_boundaries(void)
 	assert_has(html, "</a>$\\{x\\}$ here.");
 	g_free(html);
 
+	/* Math does not go over a link */
+	html = render("* http \\[[RFC 2616](http://www.ietf.org/rfc/rfc2616.txt)\\] and \\[[1](#ref-1)\\]\n\n"
+		"月费$9.99，参见[说明](https://example.com/plan)。设$n$为月数，总价为$9.99n$。\n", 0);
+	assert_has(html, "http [<a href=\"http://www.ietf.org/rfc/rfc2616.txt\">RFC 2616</a>] and [<a href=\"#ref-1\">1</a>]");
+	assert_has(html, "<a href=\"https://example.com/plan\">说明</a>。设$n$为月数，总价为$9.99n$。");
+	g_free(html);
+
 	/* A single * on both sides of math is emphasis */
 #ifndef MD_PARSER_PEG
 	html = render("the *$n$*th term\n", 0);

@@ -156,8 +156,11 @@ On Windows the preview is Microsoft Edge WebView2; there, frames do not show
 the document's local files (HTML, SVG) and ``<object>``/``<embed>`` elements
 are blocked, as such pages could read any file of the document's drive.
 Each document is previewed in an origin of its own, without permissions
-(camera, location...) and downloads.  A link to a program or script (as
-``.exe``, ``.bat``, ``.lnk``) is not run: a script is opened in Geany.
+(camera, location...) and downloads.
+
+A clicked link to a local file opens it in Geany if Geany knows its type
+(documents, also scripts), else with the system's default application; other
+links open in the web browser.
 
 If you mess up the default ``template.html`` file, just delete it and the
 default one will be recreated the next time the Markdown plugin is reloaded
