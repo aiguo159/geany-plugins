@@ -410,6 +410,26 @@ static void test_math_boundaries(void)
 	assert_has(html, "\\[ [X, Y](f) = X(Y(f)) - Y(X(f)) \\] and \\[ [T_a f](x) = f(x - a) \\], $[0,1](x)$");
 	g_free(html);
 
+	/* A $ starting emphasis or a link's text opens math */
+	html = render("If each item costs $3, then for **$n$ items** the total is **$3n$**.\n\n"
+		"A plan costs $20 and covers [$k$ users](#plans).\n\n每件$3，**$n$件**共**$3n$**元。\n\n"
+		"French $]0,1[$ intervals.\n", 0);
+	assert_has(html, "for <strong>$n$ items</strong> the total is <strong>$3n$</strong>.");
+	assert_has(html, "covers <a href=\"#plans\">$k$ users</a>.");
+	assert_has(html, "<strong>$n$件</strong>共<strong>$3n$</strong>元");
+	assert_has(html, "French $]0,1[$ intervals.");
+	g_free(html);
+
+	/* Escaped brackets in escaped brackets, links only, local links; TeX
+	 * in parentheses after brackets */
+	html = render("An internal \\[\\[Prototype\\]\\] slot.\n\n\\[[Prev](/docs/a) - [Next](next)\\]\n\n"
+		"月费$9.99，参见[说明](/docs/plan)。设$n$为月数。\n\n\\[ F[f](\\omega) \\] and $[g](h.x)$\n", 0);
+	assert_has(html, "An internal [[Prototype]] slot.");
+	assert_has(html, "[<a href=\"/docs/a\">Prev</a> - <a href=\"next\">Next</a>]");
+	assert_has(html, "<a href=\"/docs/plan\">说明</a>。设$n$为月数");
+	assert_has(html, "\\[ F[f](\\omega) \\] and $[g](h.x)$");
+	g_free(html);
+
 	/* A single * on both sides of math is emphasis */
 #ifndef MD_PARSER_PEG
 	html = render("the *$n$*th term\n", 0);

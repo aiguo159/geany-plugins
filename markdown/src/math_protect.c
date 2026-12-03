@@ -278,7 +278,8 @@ static const gchar *destination_end(const gchar *p, const gchar *end)
 	return NULL;
 }
 
-/* Whether [p, end) is links only ("[1](#ref-1), [2](#ref-2)") */
+/* Whether [p, end) is links only ("[1](#ref-1), [2](#ref-2)", "[Prev](p) -
+ * [Next](n)") */
 static gboolean is_links(const gchar *p, const gchar *end)
 {
 	while (p < end)
@@ -299,16 +300,16 @@ static gboolean is_links(const gchar *p, const gchar *end)
 		}
 		if (p + 1 >= end || p[1] != '(' || !(p = destination_end(p + 1, end)))
 			return FALSE;
-		while (p < end && (is_space(*p) || *p == ',' || *p == ';'))
+		while (p < end && (is_space(*p) || strchr(",;|/-", *p)))
 			p++;
 	}
 	return TRUE;
 }
 
 /* Whether math between \[ \] looks like TeX, not like brackets escaped in
- * Markdown ("see \[1\]", "\[[1](#ref-1)\]", "\[see [the API](#new-api)\]"):
- * with a TeX character outside of link destinations, and not links only
- * (as "[X,Y](f) = ..." is TeX) */
+ * Markdown ("see \[1\]", "\[[1](#ref-1)\]", "\[\[Prototype\]\]"): with a TeX
+ * character or command, not links only (as "[X,Y](f) = ..." is TeX), not
+ * escaped brackets in it (display math does not nest) */
 static gboolean looks_like_tex(const gchar *content, gsize len)
 {
 	gsize i;
@@ -324,17 +325,18 @@ static gboolean looks_like_tex(const gchar *content, gsize len)
 		return FALSE;
 	for (i = 0; i < len; i++)
 	{
-		if (content[i] == ']' && i + 1 < len && content[i + 1] == '(')
+		if (content[i] == '\\' && i + 1 < len)
 		{
-			const gchar *d = destination_end(content + i + 1, content + len);
+			gchar next = content[++i];
 
-			if (d)
-			{
-				i = d - content - 1;
-				continue;
-			}
+			if (next == '[' || next == ']')
+				return FALSE;
+			/* A command or TeX's escape (\\, \{...), else Markdown's */
+			if (g_ascii_isalpha(next) || strchr("\\{},;!|", next))
+				return TRUE;
+			continue;
 		}
-		if (content[i] && strchr("\\^_{}=<>+-*/", content[i]))
+		if (strchr("^_{}=<>+-*/", content[i]) && content[i])
 			return TRUE;
 	}
 	return FALSE;
@@ -620,16 +622,9 @@ static gboolean is_bare_url(const gchar *text, gsize i)
 		(i == 0 || is_space(text[i - 1]) || strchr("(*_~|>", text[i - 1]));
 }
 
-/* The end of a link destination (and title) at 'i' ("](...)"), with
- * balanced parentheses, in the paragraph, or 0.  *no_math receives whether
- * it is no math: with a math delimiter in it ("?$top=5"), a URL or a local
- * destination (math does not go over a link, "\[[RFC](http://...)\]"), not
- * otherwise ("](" can be in math, as in "$F[f](x)$").  If it is no link, a bare URL in it with
- * a math delimiter may go on after it: up to its end then.  The searches
- * end at the next "](" (also escaped), which keeps them linear. */
 /* Whether the link destination [p, end) (with its title) is local:
- * "#anchor", "./x", "../x", "x.md", "x.png#y" (else it could be math, as
- * "$F[f](x)$") */
+ * "#anchor", "/x", "./x", "../x", "name.md", "x.png#y" (else it could be
+ * math, as "$F[f](x)$" or "$[g](h.x)$") */
 static gboolean is_local_destination(const gchar *p, const gchar *end)
 {
 	const gchar *stop = p, *hash, *q;
@@ -638,19 +633,30 @@ static gboolean is_local_destination(const gchar *p, const gchar *end)
 		p++;
 	while (stop < end && !is_space(*stop) && *stop != '>')
 		stop++;
-	if (stop == p)
+	if (stop == p || memchr(p, '\\', stop - p) || memchr(p, '{', stop - p))
 		return FALSE;
-	if (*p == '#' || (stop - p >= 2 && strncmp(p, "./", 2) == 0) ||
+	if (*p == '#' || *p == '/' || (stop - p >= 2 && strncmp(p, "./", 2) == 0) ||
 		(stop - p >= 3 && strncmp(p, "../", 3) == 0))
 		return TRUE;
-	/* A file name extension of letters */
+	/* A file name extension: a letter, then letters or digits; with a
+	 * name or an extension longer than a letter */
 	if ((hash = memchr(p, '#', stop - p)) != NULL)
 		stop = hash;
-	for (q = stop; q > p && g_ascii_isalpha(q[-1]); q--)
+	for (q = stop; q > p && g_ascii_isalnum(q[-1]); q--)
 		;
-	return stop - q >= 1 && stop - q <= 5 && q > p + 1 && q[-1] == '.';
+	while (q < stop && !g_ascii_isalpha(*q))
+		q++;
+	return stop - q >= 1 && stop - q <= 5 && q > p + 1 && q[-1] == '.' &&
+		(stop - q >= 2 || q - p >= 3);
 }
 
+/* The end of a link destination (and title) at 'i' ("](...)"), with
+ * balanced parentheses, in the paragraph, or 0.  *no_math receives whether
+ * it is no math: with a math delimiter in it ("?$top=5"), a URL or a local
+ * destination (math does not go over a link, "\[[RFC](http://...)\]"), not
+ * otherwise ("](" can be in math, as in "$F[f](x)$").  If it is no link, a bare URL in it with
+ * a math delimiter may go on after it: up to its end then.  The searches
+ * end at the next "](" (also escaped), which keeps them linear. */
 static gsize link_destination_end(const gchar *text, gsize i, gboolean *no_math)
 {
 	gboolean delimiter = FALSE, url = FALSE;
@@ -1063,6 +1069,24 @@ static void get_line_info(const Scan *s, const gchar *line, LineInfo *info)
 	}
 }
 
+/* Whether the $ at 'i' follows the start of emphasis or of a link's text:
+ * a run of * _ ~, or a [, after whitespace or punctuation (whatever the
+ * opener of the math: see find_close()) */
+static gboolean opens_after_markup(const gchar *text, gsize i)
+{
+	const gchar *before;
+	gsize k = i;
+
+	if (i > 0 && text[i - 1] == '[')
+		k--;
+	else
+		while (k > 0 && strchr("*_~", text[k - 1]))
+			k--;
+	if (k == i || k == 0 || !(before = g_utf8_find_prev_char(text, text + k)))
+		return FALSE;
+	return is_space_or_punct(g_utf8_get_char_validated(before, -1));
+}
+
 /* The offset of the closer of math of 'kind' whose content starts at
  * 'start' (on the line of 'info'), or -1.  *stop is where the
  * search ended.  Math does not span a blank line or a part without math
@@ -1107,9 +1131,10 @@ static gssize find_close(const Scan *s, gsize start, const LineInfo *info, MathK
 			if (i == start)
 				break;
 			/* An inline $ closes after a non-space (a $ after a space ends
-			 * the search, as with Pandoc: "$5 and $n$"), not before a
-			 * digit */
-			if (kind == KIND_DOLLAR && is_space(text[i - 1]))
+			 * the search, as with Pandoc: "$5 and $n$", and so does one
+			 * after the start of emphasis or of a link's text, "costs
+			 * $3, **$n$ items**"), not before a digit */
+			if (kind == KIND_DOLLAR && (is_space(text[i - 1]) || opens_after_markup(text, i)))
 				break;
 			if (kind == KIND_DOLLAR && g_ascii_isdigit(text[i + 1]))
 				continue;
