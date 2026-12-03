@@ -152,6 +152,12 @@ browser, the same one used by `Google's Chrome Browser
 <http://google.com/chrome>`_ and `Apple's Safari Browser
 <http://apple.com/safari>`_ as well as numerous others, and it supports many
 modern features such as HTML5 and CSS3 support (at least partially).
+On Windows the preview is Microsoft Edge WebView2; there, frames do not show
+the document's local files (HTML, SVG) and ``<object>``/``<embed>`` elements
+are blocked, as such pages could read any file of the document's drive.
+Each document is previewed in an origin of its own, without permissions
+(camera, location...) and downloads.  A link to a program or script (as
+``.exe``, ``.bat``, ``.lnk``) is not run: a script is opened in Geany.
 
 If you mess up the default ``template.html`` file, just delete it and the
 default one will be recreated the next time the Markdown plugin is reloaded
