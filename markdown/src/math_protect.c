@@ -1123,7 +1123,23 @@ static gboolean closes_emphasis(const gchar *text, gsize i, gchar c, gsize len)
 	while (text[i + n] == c)
 		n++;
 	return n >= len && !is_space(text[i - 1]) && !strchr("^_{)]}|$'\\", text[i - 1]) &&
-		text[i + n] != '$' && text[i + n] != '{' && !(c == '_' && g_ascii_isalnum(text[i + n]));
+		text[i + n] != '$' && text[i + n] != '{' &&
+		/* (Not a tie, subscript or operator of TeX: "~$10~\\mathrm{kg}$",
+		 * "_$x_\\infty$_", "*$f*g$*") */
+		!((c == '_' || c == '~' || (c == '*' && len == 1)) &&
+		(g_ascii_isalnum(text[i + n]) || text[i + n] == '\\'));
+}
+
+/* Whether the $ at 'i' closes TeX that ends with a star ("$X \\to *$",
+ * "$V^**$"), not a $ opening math after the start of emphasis: after a *
+ * (or ** after ^ or _), not before what math starts with */
+static gboolean closes_tex_star(const gchar *text, gsize i)
+{
+	gchar next = text[i + 1];
+
+	if (i < 2 || text[i - 1] != '*' || (text[i - 2] == '*' && (i < 3 || !strchr("^_", text[i - 3]))))
+		return FALSE;
+	return !g_ascii_isalnum(next) && !(next && strchr("\\({", next));
 }
 
 /* The offset of the closer of math of 'kind' whose content starts at
@@ -1134,8 +1150,11 @@ static gboolean closes_emphasis(const gchar *text, gsize i, gchar c, gsize len)
  * another block, nor over a | of a table row.  A backslash escapes the next
  * character, except for \] and \) closing \[ and \(.  (Where the search
  * ends does not depend on the opener, except that it ends sooner for an
- * opener in a later line or at a lower quote depth: so a search from a
- * later opener before where one failed fails too.) */
+ * opener in a later line or at a lower quote depth, or with less TeX
+ * before a $ after a star; and that a $ opener after the start of
+ * emphasis ends with it, where later openers in it, before numbers, fail
+ * too: so a search from a later opener before where one failed fails
+ * too.) */
 static gssize find_close(const Scan *s, gsize start, const LineInfo *info, MathKind kind,
 	gsize *stop)
 {
@@ -1143,7 +1162,7 @@ static gssize find_close(const Scan *s, gsize start, const LineInfo *info, MathK
 	const gchar *close = closers[kind];
 	gsize clen = strlen(close);
 	gboolean is_inline = kind == KIND_DOLLAR || kind == KIND_PAREN;
-	/* Whether the math so far looks like TeX (then a $ after markup closes
+	/* Whether the math so far looks like TeX (then a $ after a star closes
 	 * it, "$X \\to *$") */
 	gboolean tex = FALSE;
 	/* The emphasis the math is in, if right after its start ("**$5**"): the
@@ -1188,7 +1207,8 @@ static gssize find_close(const Scan *s, gsize start, const LineInfo *info, MathK
 			 * the search, as with Pandoc: "$5 and $n$", and so does one
 			 * after the start of emphasis or of a link's text, "costs
 			 * $3, **$n$ items**"), not before a digit */
-			if (kind == KIND_DOLLAR && (is_space(text[i - 1]) || (!tex && opens_after_markup(text, i))))
+			if (kind == KIND_DOLLAR && (is_space(text[i - 1]) ||
+				(opens_after_markup(text, i) && !(tex && closes_tex_star(text, i)))))
 				break;
 			if (kind == KIND_DOLLAR && g_ascii_isdigit(text[i + 1]))
 				continue;

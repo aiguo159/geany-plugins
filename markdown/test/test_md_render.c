@@ -451,6 +451,23 @@ static void test_math_boundaries(void)
 	assert_has(html, "<em>$1.5</em>，降幅为$25\\%$。股价：<strong>$180</strong>，市盈率$P/E=25$。");
 	assert_has(html, "<strong>$n$件</strong>共<strong>$3n$</strong>元");
 	g_free(html);
+	/* ... but TeX-like text after a price does not make bold math close it */
+	html = render("If you invest $1,000 at r = 5% for **$n$ years**, the value is $1000(1.05)^n$.\n\n"
+		"初始资金 $1000，年利率 r = 5%，**$n$ 年**后本息为 $1000(1+r)^n$。\n\n"
+		"Budget $500/month, x = seats, so *$x$* seats; price $5 (x = 5), see [$x$](#eq).\n\n"
+		"Then $V^**$ and $\\Omega X \\to *$.\n", 0);
+	assert_has(html, "for <strong>$n$ years</strong>, the value is $1000(1.05)^n$.");
+	assert_has(html, "<strong>$n$ 年</strong>后本息为 $1000(1+r)^n$。");
+	assert_has(html, "so <em>$x$</em> seats");
+	assert_has(html, "see <a href=\"#eq\">$x$</a>.");
+	assert_has(html, "Then $V^**$ and $\\Omega X \\to *$.");
+	g_free(html);
+	/* TeX ties, subscripts and operators in emphasized math */
+#ifndef MD_PARSER_PEG
+	html = render("The mass is ~$10~\\mathrm{kg}$ here, *$f*g$* is smooth, _$x_\\infty$_ is.\n", 0);
+	assert_has(html, "~$10~\\mathrm{kg}$ here, <em>$f*g$</em> is smooth, <em>$x_\\infty$</em> is.");
+	g_free(html);
+#endif
 	/* \$ and \# in brackets are Markdown's escapes, \$ before a number TeX's */
 	html = render("Revenue \\[\\$M\\] grew; ticket \\[\\#123\\] fixed; \\[ \\$120 \\]\n", 0);
 #ifndef MD_PARSER_PEG
