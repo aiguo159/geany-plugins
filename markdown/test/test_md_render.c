@@ -439,6 +439,25 @@ static void test_math_boundaries(void)
 	assert_has(html, "Let $*$ be an operation, $\\|X\\|_*$ a norm, $\\mathcal{F}_*$, $(ab)*$, 0.91$^*$.");
 	g_free(html);
 
+	/* ... nor a * after a space in TeX; prices in emphasis end with it */
+	html = render("A space $X$ is contractible if $X \\simeq *$; the map $X \\to *$ is one.\n\n"
+		"若$X \\simeq *$（可缩），则$\\pi_n(X)=0$成立。\n\n"
+		"Revenue: $1.2M → **$1.5M**（增长$25\\%$），利润率$m=\\frac{P}{R}$。\n\n"
+		"成本从 $2 降到 *$1.5*，降幅为$25\\%$。股价：**$180**，市盈率$P/E=25$。\n\n"
+		"每件$3(含税)**$n$件**共**$3n$**元。\n", 0);
+	assert_has(html, "contractible if $X \\simeq *$; the map $X \\to *$ is one.");
+	assert_has(html, "若$X \\simeq *$（可缩），则$\\pi_n(X)=0$成立。");
+	assert_has(html, "<strong>$1.5M</strong>（增长$25\\%$），利润率$m=\\frac{P}{R}$。");
+	assert_has(html, "<em>$1.5</em>，降幅为$25\\%$。股价：<strong>$180</strong>，市盈率$P/E=25$。");
+	assert_has(html, "<strong>$n$件</strong>共<strong>$3n$</strong>元");
+	g_free(html);
+	/* \$ and \# in brackets are Markdown's escapes, \$ before a number TeX's */
+	html = render("Revenue \\[\\$M\\] grew; ticket \\[\\#123\\] fixed; \\[ \\$120 \\]\n", 0);
+#ifndef MD_PARSER_PEG
+	assert_has(html, "Revenue [$M] grew; ticket [#123] fixed; \\[ \\$120 \\]");
+#endif
+	g_free(html);
+
 	/* TeX in brackets: escapes of TeX; link destinations of words are no
 	 * TeX, of math are */
 	html = render("\\[ 12.5\\% \\] and \\[ \\$120 \\]\n\nNote \\[see [the setup guide](getting-started) first\\] here, "

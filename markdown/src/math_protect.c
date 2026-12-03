@@ -331,8 +331,10 @@ static gboolean looks_like_tex(const gchar *content, gsize len)
 
 			if (next == '[' || next == ']')
 				return FALSE;
-			/* A command or TeX's escape (\\, \{, \%...), else Markdown's */
-			if (g_ascii_isalpha(next) || strchr("\\{},;!|%$:># ", next))
+			/* A command or TeX's escape (\\, \{, \%...), else Markdown's
+			 * (also \$ but before a number, "\[\$M\]", and \#, \:) */
+			if (g_ascii_isalpha(next) || strchr("\\{},;!|%> ", next) ||
+				(next == '$' && i + 1 < len && g_ascii_isdigit(content[i + 1])))
 				return TRUE;
 			continue;
 		}
@@ -1089,8 +1091,8 @@ static void get_line_info(const Scan *s, const gchar *line, LineInfo *info)
 
 /* Whether the $ at 'i' follows the start of emphasis or of a link's text:
  * a run of * _ ~, or a [, after whitespace or punctuation (whatever the
- * opener of the math: see find_close()), but not after what is before a
- * star in TeX ("$x^*$", "$\\|X\\|_*$", "$(ab)*$", "$*$") */
+ * opener of the math: see find_close()), but not a * or _* after what is
+ * before a star in TeX ("$x^*$", "$\\|X\\|_*$", "$(ab)*$", "$*$") */
 static gboolean opens_after_markup(const gchar *text, gsize i)
 {
 	const gchar *before;
@@ -1101,10 +1103,27 @@ static gboolean opens_after_markup(const gchar *text, gsize i)
 	else
 		while (k > 0 && strchr("*_~", text[k - 1]))
 			k--;
-	if (k == i || k == 0 || strchr("^_)]}|$'\\", text[k - 1]) ||
-		!(before = g_utf8_find_prev_char(text, text + k)))
+	if (k == i || k == 0 || !(before = g_utf8_find_prev_char(text, text + k)))
+		return FALSE;
+	if (((i - k == 1 && text[k] == '*') || (i - k == 2 && text[k] == '_' && text[k + 1] == '*')) &&
+		strchr("^_)]}|$'\\", text[k - 1]))
 		return FALSE;
 	return is_space_or_punct(g_utf8_get_char_validated(before, -1));
+}
+
+/* Whether a run of 'c' at 'i', at least 'len' long, closes emphasis that
+ * math is in ("**$5**"): not after whitespace or what is before a star in
+ * TeX, not before $ or {, a _ not before a letter or digit */
+static gboolean closes_emphasis(const gchar *text, gsize i, gchar c, gsize len)
+{
+	gsize n = 0;
+
+	if (i == 0 || text[i - 1] == c)
+		return FALSE;
+	while (text[i + n] == c)
+		n++;
+	return n >= len && !is_space(text[i - 1]) && !strchr("^_{)]}|$'\\", text[i - 1]) &&
+		text[i + n] != '$' && text[i + n] != '{' && !(c == '_' && g_ascii_isalnum(text[i + n]));
 }
 
 /* The offset of the closer of math of 'kind' whose content starts at
@@ -1124,8 +1143,21 @@ static gssize find_close(const Scan *s, gsize start, const LineInfo *info, MathK
 	const gchar *close = closers[kind];
 	gsize clen = strlen(close);
 	gboolean is_inline = kind == KIND_DOLLAR || kind == KIND_PAREN;
-	gsize i;
+	/* Whether the math so far looks like TeX (then a $ after markup closes
+	 * it, "$X \\to *$") */
+	gboolean tex = FALSE;
+	/* The emphasis the math is in, if right after its start ("**$5**"): the
+	 * math ends with it */
+	gchar emphasis = 0;
+	gsize emphasis_len = 0, i;
 
+	if (kind == KIND_DOLLAR && start >= 2 && strchr("*_~", text[start - 2]) &&
+		opens_after_markup(text, start - 1))
+	{
+		emphasis = text[start - 2];
+		for (i = start - 1; i > 0 && text[i - 1] == emphasis; i--)
+			emphasis_len++;
+	}
 	for (i = start; text[i]; i++)
 	{
 		if (s->no_math[i])
@@ -1146,6 +1178,8 @@ static gssize find_close(const Scan *s, gsize start, const LineInfo *info, MathK
 		}
 		if (s->table_row[i] && text[i] == '|')
 			break;
+		if (emphasis && text[i] == emphasis && closes_emphasis(text, i, emphasis, emphasis_len))
+			break;
 		if (strncmp(text + i, close, clen) == 0)
 		{
 			if (i == start)
@@ -1154,13 +1188,15 @@ static gssize find_close(const Scan *s, gsize start, const LineInfo *info, MathK
 			 * the search, as with Pandoc: "$5 and $n$", and so does one
 			 * after the start of emphasis or of a link's text, "costs
 			 * $3, **$n$ items**"), not before a digit */
-			if (kind == KIND_DOLLAR && (is_space(text[i - 1]) || opens_after_markup(text, i)))
+			if (kind == KIND_DOLLAR && (is_space(text[i - 1]) || (!tex && opens_after_markup(text, i))))
 				break;
 			if (kind == KIND_DOLLAR && g_ascii_isdigit(text[i + 1]))
 				continue;
 			*stop = i;
 			return i;
 		}
+		if ((text[i] == '\\' && g_ascii_isalpha(text[i + 1])) || strchr("^{}=", text[i]))
+			tex = TRUE;
 		if (text[i] == '\\' && text[i + 1] && text[i + 1] != '\n')
 			i++;
 	}
