@@ -430,6 +430,23 @@ static void test_math_boundaries(void)
 	assert_has(html, "\\[ F[f](\\omega) \\] and $[g](h.x)$");
 	g_free(html);
 
+	/* ... not a * in TeX */
+	html = render("The optimal policy $\\pi^*$ is greedy with respect to $Q^*$.\n\n"
+		"其中$x^*$为最优解，$\\lambda$为对应的拉格朗日乘子，$f(x)$为目标函数。\n\n"
+		"Let $*$ be an operation, $\\|X\\|_*$ a norm, $\\mathcal{F}_*$, $(ab)*$, 0.91$^*$.\n", 0);
+	assert_has(html, "The optimal policy $\\pi^*$ is greedy with respect to $Q^*$.");
+	assert_has(html, "其中$x^*$为最优解，$\\lambda$为对应的拉格朗日乘子，$f(x)$为目标函数。");
+	assert_has(html, "Let $*$ be an operation, $\\|X\\|_*$ a norm, $\\mathcal{F}_*$, $(ab)*$, 0.91$^*$.");
+	g_free(html);
+
+	/* TeX in brackets: escapes of TeX; link destinations of words are no
+	 * TeX, of math are */
+	html = render("\\[ 12.5\\% \\] and \\[ \\$120 \\]\n\nNote \\[see [the setup guide](getting-started) first\\] here, "
+		"\\[ y[n](k-1) \\]\n", 0);
+	assert_has(html, "\\[ 12.5\\% \\] and \\[ \\$120 \\]");
+	assert_has(html, "Note [see <a href=\"getting-started\">the setup guide</a> first] here, \\[ y[n](k-1) \\]");
+	g_free(html);
+
 	/* A single * on both sides of math is emphasis */
 #ifndef MD_PARSER_PEG
 	html = render("the *$n$*th term\n", 0);

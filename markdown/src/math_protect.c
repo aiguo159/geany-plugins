@@ -331,10 +331,28 @@ static gboolean looks_like_tex(const gchar *content, gsize len)
 
 			if (next == '[' || next == ']')
 				return FALSE;
-			/* A command or TeX's escape (\\, \{...), else Markdown's */
-			if (g_ascii_isalpha(next) || strchr("\\{},;!|", next))
+			/* A command or TeX's escape (\\, \{, \%...), else Markdown's */
+			if (g_ascii_isalpha(next) || strchr("\\{},;!|%$:># ", next))
 				return TRUE;
 			continue;
+		}
+		/* A link destination of a word ("[the guide](getting-started)") */
+		if (content[i] == ']' && i + 1 < len && content[i + 1] == '(')
+		{
+			const gchar *d = destination_end(content + i + 1, content + len);
+			const gchar *q;
+			gsize letters = 0, word = 0;
+
+			for (q = content + i + 2; d && q < d - 1 && !strchr("\\{^", *q); q++)
+			{
+				letters = g_ascii_isalpha(*q) ? letters + 1 : 0;
+				word = MAX(word, letters);
+			}
+			if (d && q == d - 1 && word >= 3)
+			{
+				i = d - content - 1;
+				continue;
+			}
 		}
 		if (strchr("^_{}=<>+-*/", content[i]) && content[i])
 			return TRUE;
@@ -1071,7 +1089,8 @@ static void get_line_info(const Scan *s, const gchar *line, LineInfo *info)
 
 /* Whether the $ at 'i' follows the start of emphasis or of a link's text:
  * a run of * _ ~, or a [, after whitespace or punctuation (whatever the
- * opener of the math: see find_close()) */
+ * opener of the math: see find_close()), but not after what is before a
+ * star in TeX ("$x^*$", "$\\|X\\|_*$", "$(ab)*$", "$*$") */
 static gboolean opens_after_markup(const gchar *text, gsize i)
 {
 	const gchar *before;
@@ -1082,7 +1101,8 @@ static gboolean opens_after_markup(const gchar *text, gsize i)
 	else
 		while (k > 0 && strchr("*_~", text[k - 1]))
 			k--;
-	if (k == i || k == 0 || !(before = g_utf8_find_prev_char(text, text + k)))
+	if (k == i || k == 0 || strchr("^_)]}|$'\\", text[k - 1]) ||
+		!(before = g_utf8_find_prev_char(text, text + k)))
 		return FALSE;
 	return is_space_or_punct(g_utf8_get_char_validated(before, -1));
 }
