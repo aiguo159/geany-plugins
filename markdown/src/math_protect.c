@@ -1151,6 +1151,21 @@ static gboolean closes_emphasis(const gchar *text, gsize i, gchar c, gsize len)
 		(g_ascii_ispunct(text[i - 1]) || number_goes_on_in_tex(text + i + n)))));
 }
 
+/* Whether the character before p ends math content: not whitespace, an
+ * opening bracket or quote, a $, nor CJK text or punctuation (wide), as
+ * before an opener, "其中$* = p$" */
+static gboolean ends_math_content(const gchar *text, const gchar *p)
+{
+	const gchar *before;
+
+	if (p == text || is_space(p[-1]) || strchr("([{\"$", p[-1]))
+		return FALSE;
+	if ((guchar) p[-1] < 0x80)
+		return TRUE;
+	before = g_utf8_find_prev_char(text, p);
+	return before && !g_unichar_iswide(g_utf8_get_char_validated(before, -1));
+}
+
 /* Whether the $ at 'i' closes TeX that ends with a star ("$X \\to *$",
  * "$V^**$"), not a $ opening math after the start of emphasis: after a *
  * (or ** after ^ or _), not before what math starts with (but before a
@@ -1173,8 +1188,7 @@ static gboolean closes_tex_star(const Scan *s, gsize i)
 
 		for (q = text + i + 1; *q && *q != '\n' && *q != '$' && !s->no_math[q - text]; q++)
 			;
-		if (*q == '$' && !s->no_math[q - text] && q[1] == '*' &&
-			(g_ascii_isalnum(q[-1]) || strchr(")}]|'!%*", q[-1])) &&
+		if (*q == '$' && !s->no_math[q - text] && q[1] == '*' && ends_math_content(text, q) &&
 			!opens_after_markup(text, q - text) &&
 			!g_ascii_isalnum(q[2]) && !(q[2] && strchr("$*{", q[2])) &&
 			!(q[2] == '\\' && is_tex_escape(q + 2)))
@@ -1188,7 +1202,13 @@ static gboolean closes_tex_star(const Scan *s, gsize i)
 			for (r = q + 2; *r && *r != '\n' && *r != '$' && !s->no_math[r - text]; r++)
 			{
 				if (*r == '[' && r[1] == '^')
-					r++;
+				{
+					const gchar *e;
+
+					for (e = r + 2; *e && *e != ']' && *e != '\n' && *e != '$'; e++)
+						;
+					r = *e == ']' ? e : r + 1;
+				}
 				else if ((*r == '\\' && g_ascii_isalpha(r[1])) || *r == '{' || *r == '}' ||
 					((*r == '^' || *r == '_') && r[1] && !is_space(r[1]) && r[1] != '_' &&
 					(r == q + 2 || (!is_space(r[-1]) && r[-1] != '_' && r[-1] != '*'))))

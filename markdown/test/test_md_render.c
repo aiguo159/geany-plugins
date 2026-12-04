@@ -508,6 +508,14 @@ static void test_math_boundaries(void)
 	assert_has(html, "<strong>$X \\to *$</strong>；<strong>$* = e$</strong>。");
 	assert_has(html, "设$X \\to *$，其中$* = p$。");
 	g_free(html);
+	html = render("股价 $20，市盈率 = 15。昨晚气温为 *$-5°$*。\n\n"
+		"A share costs $20 and r = 5%; the loss is *$α$* per share, the terms *$-1, -2, ...$* in order.\n\n"
+		"A share costs $20 and r = 5%; the loss is *$-20$*[^loss_1] per share, about R$ 100.\n\n"
+		"[^loss_1]: Before tax.\n", 0);
+	assert_has(html, "昨晚气温为 <em>$-5°$</em>。");
+	assert_has(html, "the loss is <em>$α$</em> per share, the terms <em>$-1, -2, ...$</em> in order.");
+	assert_has(html, "the loss is <em>$-20$</em><sup");
+	g_free(html);
 	/* A tilde range before a hard line break */
 #ifndef MD_PARSER_PEG
 	html = render("Plans cost ~$5~10\\\nper seat ($n$ seats).\n", 0);
