@@ -468,6 +468,22 @@ static void test_math_boundaries(void)
 	assert_has(html, "the loss is <em>$-20$</em> at worst.");
 	assert_has(html, "共$n$个月，总计约$5n$到$10n$美元。");
 	g_free(html);
+	/* ... nor a later $*$ make TeX ending in a star no math */
+	html = render("Let $X \\to *$ be the unique map; it satisfies ($*$).\n\n"
+		"设$c: X \\to *$为常值映射，$*$为单点空间。\n\nLet $X \\to *$\\\nnext line.\n", 0);
+	assert_has(html, "Let $X \\to *$ be the unique map; it satisfies ($*$).");
+	assert_has(html, "设$c: X \\to *$为常值映射，$*$为单点空间。");
+#ifndef MD_PARSER_PEG
+	assert_has(html, "Let $X \\to *$<br />");
+#endif
+	g_free(html);
+	/* TeX ties before numbers and escapes in emphasized math */
+	html = render("About ~$1~000$ users.\n\nOn it, i.e.~$[0,~1]$, $f$ is smooth.\n\n"
+		"Growth ~$5~\\%$ a year, $g$ the rate.\n", 0);
+	assert_has(html, "About ~$1~000$ users.");
+	assert_has(html, "i.e.~$[0,~1]$, $f$ is smooth.");
+	assert_has(html, "Growth ~$5~\\%$ a year, $g$ the rate.");
+	g_free(html);
 	/* TeX ties, subscripts and operators in emphasized math */
 #ifndef MD_PARSER_PEG
 	html = render("The mass is ~$10~\\mathrm{kg}$ here, *$f*g$* is smooth, _$x_\\infty$_ is.\n", 0);

@@ -1114,45 +1114,64 @@ static gboolean opens_after_markup(const gchar *text, gsize i)
 /* Whether a run of 'c' at 'i', at least 'len' long, closes emphasis that
  * math is in ("**$5**"): not after whitespace or what is before a star in
  * TeX, not before $ or {, a _ not before a letter or digit */
+/* Whether the number at p (digits, with . or , between them) goes on with
+ * TeX ("1~000$", "10^4") */
+static gboolean number_goes_on_in_tex(const gchar *p)
+{
+	while (g_ascii_isdigit(*p) || ((*p == '.' || *p == ',') && g_ascii_isdigit(p[1])))
+		p++;
+	return *p && strchr("$~^_\\{", *p);
+}
+
 static gboolean closes_emphasis(const gchar *text, gsize i, gchar c, gsize len)
 {
-	gboolean command;
+	gboolean escape;
 	gsize n = 0;
 
 	if (i == 0 || text[i - 1] == c)
 		return FALSE;
 	while (text[i + n] == c)
 		n++;
-	command = text[i + n] == '\\' && g_ascii_isalpha(text[i + n + 1]);
+	/* A TeX command or escape, not a hard line break of Markdown */
+	escape = text[i + n] == '\\' && text[i + n + 1] && text[i + n + 1] != '\n' &&
+		text[i + n + 1] != '\r';
 	return n >= len && !is_space(text[i - 1]) && !strchr("^_{)]}|$'\\", text[i - 1]) &&
 		text[i + n] != '$' && text[i + n] != '{' &&
 		/* (Not a subscript, operator or tie of TeX: "_$x_\\infty$_",
-		 * "*$f*g$*", "~$10~\\mathrm{kg}$"; but a range, "~$5~10") */
-		!((c == '_' || (c == '*' && len == 1)) && (g_ascii_isalnum(text[i + n]) || command)) &&
-		!(c == '~' && len == 1 && (g_ascii_isalpha(text[i + n]) || command));
+		 * "*$f*g$*", "~$10~\\mathrm{kg}$", "~$1~000$", "i.e.~$[0,~1]$"; but
+		 * a range, "~$5~10，") */
+		!((c == '_' || (c == '*' && len == 1)) && (g_ascii_isalnum(text[i + n]) || escape)) &&
+		!(c == '~' && len == 1 && (g_ascii_isalpha(text[i + n]) || escape ||
+		(g_ascii_isdigit(text[i + n]) &&
+		(g_ascii_ispunct(text[i - 1]) || number_goes_on_in_tex(text + i + n)))));
 }
 
 /* Whether the $ at 'i' closes TeX that ends with a star ("$X \\to *$",
  * "$V^**$"), not a $ opening math after the start of emphasis: after a *
- * (or ** after ^ or _), not before what math starts with */
-static gboolean closes_tex_star(const gchar *text, gsize i)
+ * (or ** after ^ or _), not before what math starts with (but before a
+ * hard line break) */
+static gboolean closes_tex_star(const Scan *s, gsize i)
 {
+	const gchar *text = s->text;
 	gchar next = text[i + 1];
 
 	if (i < 2 || text[i - 1] != '*' || (text[i - 2] == '*' && (i < 3 || !strchr("^_", text[i - 3]))))
 		return FALSE;
 	/* After a single *, a $ opening italic math ("*$-20$*": the next $ on
-	 * the line is before a * and not after a space) */
-	if (text[i - 2] != '*')
+	 * the line, not in code, ends italic math: not after a space, before a
+	 * * that is not the start of math, as "$*$", "$**", "$*\\alpha") */
+	if (text[i - 2] != '*' && next && !is_space(next))
 	{
 		const gchar *q;
 
-		for (q = text + i + 1; *q && *q != '\n' && *q != '$'; q++)
+		for (q = text + i + 1; *q && *q != '\n' && *q != '$' && !s->no_math[q - text]; q++)
 			;
-		if (*q == '$' && q[1] == '*' && !is_space(q[-1]))
+		if (*q == '$' && !s->no_math[q - text] && q[1] == '*' && !is_space(q[-1]) &&
+			!g_ascii_isalnum(q[2]) && !(q[2] && strchr("$*\\{(", q[2])))
 			return FALSE;
 	}
-	return !g_ascii_isalnum(next) && !(next && strchr("\\({", next));
+	return !g_ascii_isalnum(next) && !(next && strchr("({", next)) &&
+		!(next == '\\' && text[i + 2] && text[i + 2] != '\n' && text[i + 2] != '\r');
 }
 
 /* The offset of the closer of math of 'kind' whose content starts at
@@ -1221,7 +1240,7 @@ static gssize find_close(const Scan *s, gsize start, const LineInfo *info, MathK
 			 * after the start of emphasis or of a link's text, "costs
 			 * $3, **$n$ items**"), not before a digit */
 			if (kind == KIND_DOLLAR && (is_space(text[i - 1]) ||
-				(opens_after_markup(text, i) && !(tex && closes_tex_star(text, i)))))
+				(opens_after_markup(text, i) && !(tex && closes_tex_star(s, i)))))
 				break;
 			if (kind == KIND_DOLLAR && g_ascii_isdigit(text[i + 1]))
 				continue;
