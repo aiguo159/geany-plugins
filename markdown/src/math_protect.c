@@ -1163,16 +1163,19 @@ static gboolean closes_tex_star(const Scan *s, gsize i)
 	if (i < 2 || text[i - 1] != '*' || (text[i - 2] == '*' && (i < 3 || !strchr("^_", text[i - 3]))))
 		return FALSE;
 	/* After a single *, a $ opening italic math ("*$-20$*": the next $ on
-	 * the line, not in code, ends italic math: not after a space, before a
-	 * * that is not the start of math, as "$*$", "$**", "$*\\alpha", "$*^n$",
-	 * "$* \\to X$", which closes on the line) */
+	 * the line, not in code, ends italic math: after its content, not
+	 * opening math after markup, before a * that is not the start of math,
+	 * as "$*$", "$**", "$*\\alpha", "$*^n$", "$* \\to X$", which closes on
+	 * the line) */
 	if (text[i - 2] != '*' && next && !is_space(next))
 	{
 		const gchar *q, *r;
 
 		for (q = text + i + 1; *q && *q != '\n' && *q != '$' && !s->no_math[q - text]; q++)
 			;
-		if (*q == '$' && !s->no_math[q - text] && q[1] == '*' && !is_space(q[-1]) &&
+		if (*q == '$' && !s->no_math[q - text] && q[1] == '*' &&
+			(g_ascii_isalnum(q[-1]) || strchr(")}]|'!%*", q[-1])) &&
+			!opens_after_markup(text, q - text) &&
 			!g_ascii_isalnum(q[2]) && !(q[2] && strchr("$*{", q[2])) &&
 			!(q[2] == '\\' && is_tex_escape(q + 2)))
 		{
@@ -1180,15 +1183,20 @@ static gboolean closes_tex_star(const Scan *s, gsize i)
 
 			/* (Math if it has TeX, up to a $ that looks like the end of TeX:
 			 * not an opener as in "($n$", "每股$20$", nor a price, "US$15",
-			 * "R$ 100", "15$") */
+			 * "R$ 100", "15$"; a ^ or _ is TeX as a sub- or superscript, not
+			 * as the end of emphasis, "__*$-20$*__", or a footnote, "[^1]") */
 			for (r = q + 2; *r && *r != '\n' && *r != '$' && !s->no_math[r - text]; r++)
 			{
-				if ((*r == '\\' && g_ascii_isalpha(r[1])) || strchr("^_{}", *r))
+				if (*r == '[' && r[1] == '^')
+					r++;
+				else if ((*r == '\\' && g_ascii_isalpha(r[1])) || *r == '{' || *r == '}' ||
+					((*r == '^' || *r == '_') && r[1] && !is_space(r[1]) && r[1] != '_' &&
+					(r == q + 2 || (!is_space(r[-1]) && r[-1] != '_' && r[-1] != '*'))))
 					r_tex = TRUE;
 			}
 			if (!(r_tex && *r == '$' && !s->no_math[r - text] &&
 				(g_ascii_isalnum(r[-1]) || strchr(")}]|'!", r[-1])) &&
-				!g_ascii_isalnum(r[1]) && r[1] != '\\'))
+				!g_ascii_isalnum(r[1]) && !(r[1] == '\\' && is_tex_escape(r + 1))))
 				return FALSE;
 		}
 	}

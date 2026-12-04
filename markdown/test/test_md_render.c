@@ -500,6 +500,14 @@ static void test_math_boundaries(void)
 	assert_has(html, "the loss is <em>$-20$</em> per share (15");
 	assert_has(html, "the loss is <strong><em>$-20$</em></strong> per share.");
 	g_free(html);
+	html = render("A share costs $20 and r = 5%; the loss is __*$-20$*__ per share, about R$ 100.\n\n"
+		"A share costs $20 and the return is r = 5%; the loss is *$-20$*[^1] per share, about R$ 100.\n\n"
+		"[^1]: Before tax.\n\n**终对象**：**$X \\to *$**；**$* = e$**。\n\n设$X \\to *$，其中$* = p$。\n", 0);
+	assert_has(html, "the loss is <strong><em>$-20$</em></strong> per share, about R");
+	assert_has(html, "the loss is <em>$-20$</em><sup");
+	assert_has(html, "<strong>$X \\to *$</strong>；<strong>$* = e$</strong>。");
+	assert_has(html, "设$X \\to *$，其中$* = p$。");
+	g_free(html);
 	/* A tilde range before a hard line break */
 #ifndef MD_PARSER_PEG
 	html = render("Plans cost ~$5~10\\\nper seat ($n$ seats).\n", 0);
