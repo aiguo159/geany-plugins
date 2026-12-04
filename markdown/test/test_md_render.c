@@ -1,6 +1,8 @@
 /*
- * test_md_render.c - Tests of md_render_html() and the math protection, for
- * the Markdown parser of the build (the assertions hold for all of them)
+ * test_md_render.c - Tests of md_render_html() and the math protection,
+ * with cmark-gfm.  The #ifndef MD_PARSER_PEG parts are left from when the
+ * tests also ran with peg-markdown (make check-peg, no longer maintained):
+ * new tests need none.
  */
 
 #include <stdlib.h>

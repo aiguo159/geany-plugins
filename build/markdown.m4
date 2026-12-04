@@ -3,11 +3,12 @@ AC_DEFUN([GP_CHECK_MARKDOWN],
     GP_ARG_DISABLE([markdown], [auto])
 
     dnl The Markdown parser (also of AI-Sidekick): the bundled cmark-gfm, or
-    dnl the bundled peg-markdown, a fallback not maintained for new features
-    dnl (no Windows: its parser generator cannot run when cross-compiling)
+    dnl the bundled peg-markdown, kept for reference only (not built by
+    dnl default, not maintained nor tested; no Windows: its parser generator
+    dnl cannot run when cross-compiling)
     AC_ARG_ENABLE([peg-markdown],
                   [AS_HELP_STRING([--enable-peg-markdown],
-                                  [Use the bundled peg-markdown instead of cmark-gfm as Markdown parser (not on Windows; not maintained for new features) [[default=no]]])],
+                                  [Use the bundled peg-markdown instead of cmark-gfm as Markdown parser (not on Windows; kept for reference only, not maintained nor tested) [[default=no]]])],
                   [enable_peg_markdown=$enableval],
                   [enable_peg_markdown=no])
     if test "x$enable_peg_markdown" = xyes; then

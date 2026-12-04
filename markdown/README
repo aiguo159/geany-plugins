@@ -184,7 +184,8 @@ The Markdown parser is bundled: `cmark-gfm
 <https://github.com/github/cmark-gfm>`_ (CommonMark with GitHub's tables,
 strikethrough, autolinks, task lists and footnotes).  ``configure
 --enable-peg-markdown`` uses the older bundled peg-markdown instead (not on
-Windows); it is a fallback, not maintained for new features.  TeX math
+Windows); it is kept for reference only: not built by default, not
+maintained nor tested.  TeX math
 (``$...$``, ``$$...$$``, ``\(...\)``, ``\[...\]``) is left alone by the
 parser, for MathJax.
 

@@ -8,24 +8,36 @@ make check     # build and run all tests
 make clean
 ```
 
-The tests link the sources of `src/` and the peg-markdown library of a
+The tests link the sources of `src/` and the cmark-gfm library of a
 plugin build, found in the source tree or in
-`../../../bld-geany-plugins/markdown/peg-markdown/.libs/` (set `PEG_LIB` to
-use another one).  Build the plugin first.
+`../../../bld-geany-plugins/markdown/cmark-gfm/.libs/` (set `CMARK_LIB` to
+use another one).  Build the plugin first.  `test_md_webview` needs a
+display (it is skipped without one).
 
 | Test | Covers |
 |------|--------|
-| `test_source_lines` | scroll sync: `data-line` / `data-line-end` of every block type (headings, setext headings, paragraphs, tight/loose/nested lists, block quotes, indented and fenced code, rules, HTML blocks), CRLF and tabs; tables and footnotes keep the line numbers, footnote syntax in code is left alone |
-| `test_preprocess` | tables (detection, alignment, cell formatting, math kept for MathJax, missing cells) and footnotes (numbering by first reference also with definitions first, in tables, formatting and reference-style links in footnotes, multi-line footnotes, end of a definition at a blank line or another block, CRLF); labels without blanks; footnote syntax in indented code, also in list items; code spans escaped and not formatted, URLs not formatted, images and autolinks in table cells and footnotes |
-| `test_markdown_fixes` | fenced code blocks without a blank line before, `***bold italic***`, paragraphs ended by a fence (but tight list items stay plain) |
-| `test_index_feature` | `\index{term}` |
+| `test_md_render` | `md_render_html()` with cmark-gfm: tables, footnotes, fenced code, heading ids, raw HTML, and the TeX math protection (`$`, `$$`, `\(`, `\[`; prices and other dollars that are no math, code, links, tables, emphasis around math; the source lines of the math kept) |
+| `test_md_webview` | the WebKitGTK web view of the preview (`md_webview.h`): loading a page, page script messages, running scripts, a script-made link click blocked |
 | `test_anchor_ids` | `{#id}` heading anchors |
 | `test_heading_anchor_ids` | automatic heading anchors |
 
+### peg-markdown (not tested)
+
+peg-markdown (`configure --enable-peg-markdown`) is kept for reference
+only: it is not built by default, not maintained nor tested.  Its tests
+(`test_source_lines`, `test_preprocess`, `test_markdown_fixes`,
+`test_index_feature`, and `test_md_render_peg`, which is `test_md_render`
+with peg-markdown) are not part of `make check`; they are left as they were
+and may fail:
+
+```bash
+make check-peg PEG_LIB=<build>/markdown/peg-markdown/.libs/libpegmarkdown.a
+```
+
 ## Checking source lines on real documents
 
-Render a document the way the preview does (`markdown_preprocess()`, then
-`markdown_to_string(text, EXT_SOURCE_LINES, HTML_FORMAT)`) and compare each
+Render a document the way the preview does
+(`md_render_html(text, MD_RENDER_SOURCE_LINES)`) and compare each
 element's `data-line` with the source: the first words of the element must
 be on that line, and neither the start nor the end line may be blank.
 

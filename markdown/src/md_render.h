@@ -28,7 +28,8 @@ typedef enum
 
 /**
  * Convert Markdown to HTML with the Markdown parser chosen at build time
- * (cmark-gfm, or peg-markdown with --enable-peg-markdown).  Besides the
+ * (cmark-gfm; or peg-markdown with --enable-peg-markdown, kept for reference
+ * only, not maintained nor tested).  Besides the
  * parser's Markdown: tables, footnotes, fenced code blocks, and TeX math
  * that is left alone for MathJax (see math_protect.h).  Raw HTML is kept.
  * @param markdown Markdown text (may be NULL)

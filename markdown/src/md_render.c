@@ -17,7 +17,8 @@
 #include "md_render.h"
 
 #ifdef MD_PARSER_PEG
-/* peg-markdown: a fallback, not maintained for new features */
+/* peg-markdown (--enable-peg-markdown): kept for reference only, not
+ * maintained nor tested */
 # include "markdown_lib.h"
 # include "table_processor.h"
 
