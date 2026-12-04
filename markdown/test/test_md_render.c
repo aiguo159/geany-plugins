@@ -486,6 +486,13 @@ static void test_math_boundaries(void)
 	assert_has(html, "the loss is <em>$-20$</em><br />");
 #endif
 	g_free(html);
+	html = render("A share costs $20 and the return is r = 5%; the loss is *$-20$* per share ($n$ shares).\n\n"
+		"股价为$20，收益率r = 5%，最坏情况：*$-20$*，即每股亏损$20$元。\n\n"
+		"The loss is r = 5% of $20, *$-20$* (about US$15 after tax).\n", 0);
+	assert_has(html, "the loss is <em>$-20$</em> per share ($n$ shares).");
+	assert_has(html, "最坏情况：<em>$-20$</em>，即每股亏损$20$元。");
+	assert_has(html, "<em>$-20$</em> (about US");
+	g_free(html);
 	/* A tilde range before a hard line break */
 #ifndef MD_PARSER_PEG
 	html = render("Plans cost ~$5~10\\\nper seat ($n$ seats).\n", 0);

@@ -1176,9 +1176,13 @@ static gboolean closes_tex_star(const Scan *s, gsize i)
 			!g_ascii_isalnum(q[2]) && !(q[2] && strchr("$*{^_", q[2])) &&
 			!(q[2] == '\\' && is_tex_escape(q + 2)))
 		{
+			/* (The math closes if the next $ looks like the end of TeX: not an
+			 * opener as in "($n$", "每股$20$", nor a price, "US$15") */
 			for (r = q + 2; *r && *r != '\n' && *r != '$' && !s->no_math[r - text]; r++)
 				;
-			if (!(*r == '$' && !s->no_math[r - text] && !is_space(r[-1]) && !strchr("*_~[", r[-1])))
+			if (!(*r == '$' && !s->no_math[r - text] &&
+				(g_ascii_isalnum(r[-1]) || strchr(")}]|'!", r[-1])) &&
+				!g_ascii_isalnum(r[1]) && r[1] != '\\'))
 				return FALSE;
 		}
 	}
