@@ -516,6 +516,16 @@ static void test_math_boundaries(void)
 	assert_has(html, "the loss is <em>$α$</em> per share, the terms <em>$-1, -2, ...$</em> in order.");
 	assert_has(html, "the loss is <em>$-20$</em><sup");
 	g_free(html);
+	/* Math starting with a star after an opening quote, a no-break space or
+	 * a tie */
+	html = render("**$X \\to *$**；记“$* = e$”为单位元。\n\n"
+		"Soit $f\\colon X \\to *$, et notons «\xc2\xa0$* = p$\xc2\xa0» le point de base.\n\n"
+		"Let $c\\colon X \\to *$, and fix the base point~$* = p$ of $X$.\n", 0);
+	assert_has(html, "<strong>$X \\to *$</strong>；记“$* = e$”为单位元。");
+	assert_has(html, "Soit $f\\colon X \\to *$, et notons «\xc2\xa0$* = p$\xc2\xa0» le point de base.");
+	assert_has(html, "fix the base point~$* = p$ of $X$.");
+	assert_not_has(html, "<em>");
+	g_free(html);
 	/* A tilde range before a hard line break */
 #ifndef MD_PARSER_PEG
 	html = render("Plans cost ~$5~10\\\nper seat ($n$ seats).\n", 0);

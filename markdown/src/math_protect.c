@@ -1151,19 +1151,27 @@ static gboolean closes_emphasis(const gchar *text, gsize i, gchar c, gsize len)
 		(g_ascii_ispunct(text[i - 1]) || number_goes_on_in_tex(text + i + n)))));
 }
 
-/* Whether the character before p ends math content: not whitespace, an
- * opening bracket or quote, a $, nor CJK text or punctuation (wide), as
+/* Whether the character before p ends math content: not whitespace (also
+ * a no-break space), an opening bracket or quote ("“$* = e$”", "«$* = p$»"),
+ * a $, a tie ("point~$* = p$"), nor CJK text or punctuation (wide), as
  * before an opener, "其中$* = p$" */
 static gboolean ends_math_content(const gchar *text, const gchar *p)
 {
 	const gchar *before;
+	gunichar c;
+	GUnicodeType type;
 
-	if (p == text || is_space(p[-1]) || strchr("([{\"$", p[-1]))
+	if (p == text || is_space(p[-1]) || strchr("([{\"$~", p[-1]))
 		return FALSE;
 	if ((guchar) p[-1] < 0x80)
 		return TRUE;
 	before = g_utf8_find_prev_char(text, p);
-	return before && !g_unichar_iswide(g_utf8_get_char_validated(before, -1));
+	if (!before)
+		return FALSE;
+	c = g_utf8_get_char_validated(before, -1);
+	type = g_unichar_type(c);
+	return !g_unichar_iswide(c) && !g_unichar_isspace(c) &&
+		type != G_UNICODE_OPEN_PUNCTUATION && type != G_UNICODE_INITIAL_PUNCTUATION;
 }
 
 /* Whether the $ at 'i' closes TeX that ends with a star ("$X \\to *$",
