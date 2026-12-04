@@ -477,6 +477,21 @@ static void test_math_boundaries(void)
 	assert_has(html, "Let $X \\to *$<br />");
 #endif
 	g_free(html);
+	html = render("设$c: X \\to *$为常值映射，$* \\to X$为基点的包含，$*^n$为其幂。\n\n"
+		"A share costs $20 and the return is r = 5%; the loss is *$-20$*(at worst).\n\n"
+		"Invest $1,000 at r = 5% for a year; the loss is *$-20$*\\\nat worst.\n", 0);
+	assert_has(html, "设$c: X \\to *$为常值映射，$* \\to X$为基点的包含，$*^n$为其幂。");
+	assert_has(html, "the loss is <em>$-20$</em>(at worst).");
+#ifndef MD_PARSER_PEG
+	assert_has(html, "the loss is <em>$-20$</em><br />");
+#endif
+	g_free(html);
+	/* A tilde range before a hard line break */
+#ifndef MD_PARSER_PEG
+	html = render("Plans cost ~$5~10\\\nper seat ($n$ seats).\n", 0);
+	assert_has(html, "per seat ($n$ seats).");
+	g_free(html);
+#endif
 	/* TeX ties before numbers and escapes in emphasized math */
 	html = render("About ~$1~000$ users.\n\nOn it, i.e.~$[0,~1]$, $f$ is smooth.\n\n"
 		"Growth ~$5~\\%$ a year, $g$ the rate.\n", 0);

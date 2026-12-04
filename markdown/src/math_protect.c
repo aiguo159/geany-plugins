@@ -1111,18 +1111,25 @@ static gboolean opens_after_markup(const gchar *text, gsize i)
 	return is_space_or_punct(g_utf8_get_char_validated(before, -1));
 }
 
-/* Whether a run of 'c' at 'i', at least 'len' long, closes emphasis that
- * math is in ("**$5**"): not after whitespace or what is before a star in
- * TeX, not before $ or {, a _ not before a letter or digit */
+/* Whether the \ at p is a TeX command or escape, not a hard line break of
+ * Markdown (at the end of a line) */
+static gboolean is_tex_escape(const gchar *p)
+{
+	return p[1] && p[1] != '\n' && p[1] != '\r';
+}
+
 /* Whether the number at p (digits, with . or , between them) goes on with
  * TeX ("1~000$", "10^4") */
 static gboolean number_goes_on_in_tex(const gchar *p)
 {
 	while (g_ascii_isdigit(*p) || ((*p == '.' || *p == ',') && g_ascii_isdigit(p[1])))
 		p++;
-	return *p && strchr("$~^_\\{", *p);
+	return *p && (strchr("$~^_{", *p) || (*p == '\\' && is_tex_escape(p)));
 }
 
+/* Whether a run of 'c' at 'i', at least 'len' long, closes emphasis that
+ * math is in ("**$5**"): not after whitespace or what is before a star in
+ * TeX, not before $ or {, a _ not before a letter or digit */
 static gboolean closes_emphasis(const gchar *text, gsize i, gchar c, gsize len)
 {
 	gboolean escape;
@@ -1132,9 +1139,7 @@ static gboolean closes_emphasis(const gchar *text, gsize i, gchar c, gsize len)
 		return FALSE;
 	while (text[i + n] == c)
 		n++;
-	/* A TeX command or escape, not a hard line break of Markdown */
-	escape = text[i + n] == '\\' && text[i + n + 1] && text[i + n + 1] != '\n' &&
-		text[i + n + 1] != '\r';
+	escape = text[i + n] == '\\' && is_tex_escape(text + i + n);
 	return n >= len && !is_space(text[i - 1]) && !strchr("^_{)]}|$'\\", text[i - 1]) &&
 		text[i + n] != '$' && text[i + n] != '{' &&
 		/* (Not a subscript, operator or tie of TeX: "_$x_\\infty$_",
@@ -1159,19 +1164,26 @@ static gboolean closes_tex_star(const Scan *s, gsize i)
 		return FALSE;
 	/* After a single *, a $ opening italic math ("*$-20$*": the next $ on
 	 * the line, not in code, ends italic math: not after a space, before a
-	 * * that is not the start of math, as "$*$", "$**", "$*\\alpha") */
+	 * * that is not the start of math, as "$*$", "$**", "$*\\alpha", "$*^n$",
+	 * "$* \\to X$", which closes on the line) */
 	if (text[i - 2] != '*' && next && !is_space(next))
 	{
-		const gchar *q;
+		const gchar *q, *r;
 
 		for (q = text + i + 1; *q && *q != '\n' && *q != '$' && !s->no_math[q - text]; q++)
 			;
 		if (*q == '$' && !s->no_math[q - text] && q[1] == '*' && !is_space(q[-1]) &&
-			!g_ascii_isalnum(q[2]) && !(q[2] && strchr("$*\\{(", q[2])))
-			return FALSE;
+			!g_ascii_isalnum(q[2]) && !(q[2] && strchr("$*{^_", q[2])) &&
+			!(q[2] == '\\' && is_tex_escape(q + 2)))
+		{
+			for (r = q + 2; *r && *r != '\n' && *r != '$' && !s->no_math[r - text]; r++)
+				;
+			if (!(*r == '$' && !s->no_math[r - text] && !is_space(r[-1]) && !strchr("*_~[", r[-1])))
+				return FALSE;
+		}
 	}
 	return !g_ascii_isalnum(next) && !(next && strchr("({", next)) &&
-		!(next == '\\' && text[i + 2] && text[i + 2] != '\n' && text[i + 2] != '\r');
+		!(next == '\\' && is_tex_escape(text + i + 1));
 }
 
 /* The offset of the closer of math of 'kind' whose content starts at
