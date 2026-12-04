@@ -1173,14 +1173,20 @@ static gboolean closes_tex_star(const Scan *s, gsize i)
 		for (q = text + i + 1; *q && *q != '\n' && *q != '$' && !s->no_math[q - text]; q++)
 			;
 		if (*q == '$' && !s->no_math[q - text] && q[1] == '*' && !is_space(q[-1]) &&
-			!g_ascii_isalnum(q[2]) && !(q[2] && strchr("$*{^_", q[2])) &&
+			!g_ascii_isalnum(q[2]) && !(q[2] && strchr("$*{", q[2])) &&
 			!(q[2] == '\\' && is_tex_escape(q + 2)))
 		{
-			/* (The math closes if the next $ looks like the end of TeX: not an
-			 * opener as in "($n$", "每股$20$", nor a price, "US$15") */
+			gboolean r_tex = FALSE;
+
+			/* (Math if it has TeX, up to a $ that looks like the end of TeX:
+			 * not an opener as in "($n$", "每股$20$", nor a price, "US$15",
+			 * "R$ 100", "15$") */
 			for (r = q + 2; *r && *r != '\n' && *r != '$' && !s->no_math[r - text]; r++)
-				;
-			if (!(*r == '$' && !s->no_math[r - text] &&
+			{
+				if ((*r == '\\' && g_ascii_isalpha(r[1])) || strchr("^_{}", *r))
+					r_tex = TRUE;
+			}
+			if (!(r_tex && *r == '$' && !s->no_math[r - text] &&
 				(g_ascii_isalnum(r[-1]) || strchr(")}]|'!", r[-1])) &&
 				!g_ascii_isalnum(r[1]) && r[1] != '\\'))
 				return FALSE;
