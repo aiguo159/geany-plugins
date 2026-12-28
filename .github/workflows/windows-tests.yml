@@ -1,0 +1,148 @@
+#
+# Builds Geany-Plugins on Windows (MSYS2, UCRT64), against Geany's master
+# branch of the same GitHub account, and runs the tests of AI-Sidekick and of
+# the Markdown plugin, also those that open windows.
+#
+# Not built: Debugger, WebHelper and AI-Sidekick's rich preview (VTE and
+# WebKitGTK are not available on Windows).
+
+name: Windows Tests
+
+on:
+  push:
+    branches:
+      - master
+      - 'accumulated-wip-*'
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch:
+
+# cancel already running builds of the same branch or pull request
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  windows-tests:
+    name: Windows Tests
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+
+    steps:
+      # The tests compare files byte by byte, and scripts need LF
+      - name: Keep the line endings of the sources
+        shell: cmd
+        run: git config --global core.autocrlf false
+
+      - name: Checkout Geany-Plugins
+        uses: actions/checkout@v7
+
+      - name: Checkout Geany
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository_owner }}/geany
+          path: .geany_source
+
+      - name: Setup MSYS2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: |
+            autoconf
+            automake
+            diffutils
+            make
+            patch
+            unzip
+            mingw-w64-ucrt-x86_64-adwaita-icon-theme
+            mingw-w64-ucrt-x86_64-autotools
+            mingw-w64-ucrt-x86_64-check
+            mingw-w64-ucrt-x86_64-cppcheck
+            mingw-w64-ucrt-x86_64-ctpl
+            mingw-w64-ucrt-x86_64-enchant
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-gettext-tools
+            mingw-w64-ucrt-x86_64-glib-networking
+            mingw-w64-ucrt-x86_64-gpgme
+            mingw-w64-ucrt-x86_64-gtk3
+            mingw-w64-ucrt-x86_64-gtkspell3
+            mingw-w64-ucrt-x86_64-json-glib
+            mingw-w64-ucrt-x86_64-libgit2
+            mingw-w64-ucrt-x86_64-libsoup3
+            mingw-w64-ucrt-x86_64-luajit
+            mingw-w64-ucrt-x86_64-meson
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-python-docutils
+            mingw-w64-ucrt-x86_64-sqlite
+
+      # The Markdown preview uses WebView2: the SDK to build it (the version
+      # pinned for the installer), the Runtime (part of Windows 11) to run it
+      - name: Install the WebView2 SDK
+        run: |
+          eval "$(grep -E '^WEBVIEW2_SDK_(VERSION|SHA256)=' build/ci_mingw64_geany_plugins.sh)"
+          cd "$(mktemp -d)"
+          curl -fsSL --retry 3 -o sdk.zip "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$WEBVIEW2_SDK_VERSION/microsoft.web.webview2.$WEBVIEW2_SDK_VERSION.nupkg"
+          echo "$WEBVIEW2_SDK_SHA256 *sdk.zip" | sha256sum -c
+          unzip -q sdk.zip
+          cp build/native/include/WebView2.h build/native/include/WebView2EnvironmentOptions.h /ucrt64/include/
+          cp build/native/x64/WebView2Loader.dll /ucrt64/bin/
+
+      - name: Install the WebView2 Runtime
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          $version = (Get-ItemProperty $key -ErrorAction SilentlyContinue).pv
+          if (-not $version) {
+            Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile "$env:RUNNER_TEMP\webview2.exe"
+            Start-Process "$env:RUNNER_TEMP\webview2.exe" '/silent /install' -Wait
+            $version = 'installed now: ' + (Get-ItemProperty $key).pv
+          }
+          echo "WebView2 Runtime $version"
+
+      - name: Build Geany
+        run: |
+          cd .geany_source
+          meson setup _build --prefix=/opt -Dlibdir=lib
+          meson compile -C _build
+          meson install -C _build --quiet
+
+      - name: Configure
+        run: |
+          NOCONFIGURE=1 ./autogen.sh
+          mkdir _build
+          cd _build
+          ../configure --prefix=/opt --with-geany-libdir=/opt/lib --disable-silent-rules \
+            --enable-aisidekick lt_cv_deplibs_check_method=pass_all \
+            PKG_CONFIG_PATH="/opt/lib/pkgconfig:$PKG_CONFIG_PATH" || { cat config.log; exit 1; }
+
+      - name: Build
+        run: make -C _build -j "$(nproc)"
+
+      - name: Run AI-Sidekick Tests
+        run: |
+          export PKG_CONFIG_PATH="/opt/lib/pkgconfig:$PKG_CONFIG_PATH"
+          make -C _build/ai-sidekick check
+
+      - name: Run Markdown Tests
+        run: |
+          make -C markdown/test check \
+            CMARK_LIB="$PWD/_build/markdown/cmark-gfm/.libs/libcmarkgfm.a" || {
+              cat markdown/test/*.log
+              exit 1
+            }
+
+      - name: Check that Geany can load the plugins
+        run: |
+          make -C _build install > /dev/null
+          PATH="/opt/bin:$PATH" python - "$(cygpath -m /opt/lib/geany)" << 'EOF'
+          import ctypes, glob, os, sys
+          plugins = sorted(glob.glob(sys.argv[1] + "/*.dll"))
+          for path in plugins:
+              ctypes.CDLL(path, winmode=0)
+              print("OK:", os.path.basename(path))
+          print(len(plugins), "plugins")
+          EOF
