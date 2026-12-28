@@ -67,10 +67,6 @@ static const gchar *find_plugin_so(void)
 	if (env_so && g_file_test(env_so, G_FILE_TEST_EXISTS))
 		return env_so;
 
-	const gchar *bld_so = "/home/afei/osx/geany-ex/bld-geany-plugins/ai-sidekick/src/.libs/ai_sidekick.so";
-	if (g_file_test(bld_so, G_FILE_TEST_EXISTS))
-		return bld_so;
-
 	const gchar *inst_so = "/opt/lib/geany/ai_sidekick.so";
 	if (g_file_test(inst_so, G_FILE_TEST_EXISTS))
 		return inst_so;

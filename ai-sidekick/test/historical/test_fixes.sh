@@ -6,7 +6,7 @@ echo
 
 # Check if the plugin builds
 echo "🔨 Building AI Sidekick plugin..."
-cd /home/afei/osx/geany-ex/geany-plugins.git/ai-sidekick
+cd "$(dirname "$0")/../.." || exit 1
 
 make clean > /dev/null 2>&1
 if make > build.log 2>&1; then

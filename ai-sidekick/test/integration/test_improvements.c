@@ -109,7 +109,6 @@ int main(int argc, char *argv[])
 
 	const char *paths[] = {
 		g_getenv("AI_SIDEKICK_SO"),
-		"/home/afei/osx/geany-ex/bld-geany-plugins/ai-sidekick/src/.libs/ai_sidekick.so",
 		"/opt/lib/geany/ai_sidekick.so",
 		"../src/.libs/ai_sidekick.so",
 		"src/.libs/ai_sidekick.so",

@@ -39,7 +39,6 @@ static void init_symbols(void)
 		g_getenv("AI_SIDEKICK_SO"),
 		"../src/.libs/ai_sidekick.so",
 		"src/.libs/ai_sidekick.so",
-		"/home/afei/osx/geany-ex/bld-geany-plugins/ai-sidekick/src/.libs/ai_sidekick.so",
 		"/opt/lib/geany/ai_sidekick.so",
 		NULL
 	};
