@@ -46,7 +46,7 @@ GEANY_PC_PATH="${PKG_CONFIG_PATH:-/opt/lib/pkgconfig}"
 if [ -n "${MSYSTEM:-}" ]; then
 	GEANY_PREFIX=$(PKG_CONFIG_PATH="$GEANY_PC_PATH" pkg-config --variable=exec_prefix geany) &&
 		export PATH="$(cygpath -u "$GEANY_PREFIX")/bin:$PATH"
-else
+elif [ "$(uname -s)" != Darwin ]; then	# (on macOS, the plugin has its path)
 	GEANY_LIBDIR=$(PKG_CONFIG_PATH="$GEANY_PC_PATH" pkg-config --variable=libdir geany) &&
 		export LD_LIBRARY_PATH="$GEANY_LIBDIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 	# Else the tests would fall back to an installed plugin, and test that one
@@ -66,10 +66,11 @@ FAILED=0
 SKIPPED=0
 TOTAL=0
 
-# Tests marked "gtk" need a display (X11 or Wayland; on Windows (MSYS2) the
-# desktop, which SSH sessions don't have); CI builds have none
+# Tests marked "gtk" need a display (X11 or Wayland; on Windows (MSYS2) and
+# macOS the desktop, which SSH sessions don't have); the Linux CI builds have
+# none
 has_display() {
-	if [ -n "${MSYSTEM:-}" ]; then
+	if [ -n "${MSYSTEM:-}" ] || [ "$(uname -s)" = Darwin ]; then
 		[ -z "${SSH_CONNECTION:-}" ]
 		return
 	fi
