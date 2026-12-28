@@ -1,0 +1,116 @@
+#
+# Builds Geany-Plugins on macOS (Apple silicon) with the libraries of
+# Homebrew, against Geany's master branch of the same GitHub account, and
+# runs the tests.
+#
+# Not built: Markdown, WebHelper and AI-Sidekick's rich preview (WebKitGTK is
+# not available on macOS), GeanyGenDoc and GeanyLua (Homebrew has no CTPL and
+# no Lua 5.1).  The Markdown renderer, which AI-Sidekick uses too, is built and
+# tested.
+
+name: macOS Build
+
+on:
+  push:
+    branches:
+      - master
+      - 'accumulated-wip-*'
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch:
+
+# cancel already running builds of the same branch or pull request
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+
+jobs:
+  macos:
+    name: macOS Build
+    runs-on: macos-latest
+
+    env:
+      GEANY_SOURCE_PATH:       ${{ github.workspace }}/.geany_source
+      GEANY_INSTALLATION_PATH: ${{ github.workspace }}/.geany_install
+
+    steps:
+      - name: Checkout Geany-Plugins
+        uses: actions/checkout@v7
+
+      - name: Checkout Geany
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository_owner }}/geany
+          path: .geany_source
+
+      - name: Install dependencies
+        run: |
+          brew install \
+            adwaita-icon-theme \
+            autoconf automake libtool \
+            check \
+            enchant \
+            gettext \
+            gpgme \
+            gtk+3 \
+            gtk-mac-integration \
+            gtkspell3 \
+            json-glib \
+            libgit2 \
+            libsoup \
+            libxml2 \
+            meson \
+            sqlite \
+            vte3
+          # (The Homebrew packages of libraries that macOS has too are not linked)
+          echo "PKG_CONFIG_PATH=$GEANY_INSTALLATION_PATH/lib/pkgconfig:$(brew --prefix sqlite)/lib/pkgconfig:$(brew --prefix libxml2)/lib/pkgconfig" >> "$GITHUB_ENV"
+          # For libraries that are used without their pkg-config flags.
+          # (_DARWIN_C_SOURCE: GeanyPG asks for plain POSIX, without NSIG)
+          echo "CPPFLAGS=-I$(brew --prefix)/include -D_DARWIN_C_SOURCE" >> "$GITHUB_ENV"
+          echo "LDFLAGS=-L$(brew --prefix)/lib" >> "$GITHUB_ENV"
+
+      - name: Build Geany
+        run: |
+          cd "$GEANY_SOURCE_PATH"
+          meson setup _build --prefix="$GEANY_INSTALLATION_PATH" -Dlibdir=lib -Dmac-integration=enabled
+          meson compile -C _build
+          meson install -C _build --quiet
+
+      - name: Configure
+        run: |
+          NOCONFIGURE=1 ./autogen.sh
+          mkdir _build
+          cd _build
+          ../configure --prefix="$GEANY_INSTALLATION_PATH" --disable-silent-rules \
+            --enable-aisidekick || { cat config.log; exit 1; }
+
+      - name: Build
+        run: make -C _build -j "$(sysctl -n hw.ncpu)"
+
+      - name: Run Tests
+        run: make -C _build -k check
+
+      - name: Run Markdown Tests
+        run: |
+          make -C markdown/test check \
+            CMARK_LIB="$PWD/_build/markdown/cmark-gfm/.libs/libcmarkgfm.a" || {
+              cat markdown/test/*.log
+              exit 1
+            }
+
+      - name: Check that Geany can load the plugins
+        run: |
+          make -C _build install > /dev/null
+          python3 - "$GEANY_INSTALLATION_PATH"/lib/geany/*.so << 'EOF'
+          import ctypes, os, sys
+          for path in sys.argv[1:]:
+              ctypes.CDLL(path, os.RTLD_NOW | os.RTLD_LOCAL)
+              print("OK:", os.path.basename(path))
+          print(len(sys.argv) - 1, "plugins")
+          EOF
