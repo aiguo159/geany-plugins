@@ -40,11 +40,20 @@ if [ -z "${AI_SIDEKICK_WEBKIT_SO:-}" ]; then
 	fi
 fi
 
-# On Windows (MSYS2), the plugin finds libgeany-0.dll of the installed Geany
-# with PATH
+# Let the plugin find libgeany of the installed Geany: Geany has it loaded, the
+# tests don't
+GEANY_PC_PATH="${PKG_CONFIG_PATH:-/opt/lib/pkgconfig}"
 if [ -n "${MSYSTEM:-}" ]; then
-	GEANY_PREFIX=$(PKG_CONFIG_PATH="${PKG_CONFIG_PATH:-/opt/lib/pkgconfig}" pkg-config --variable=exec_prefix geany) &&
+	GEANY_PREFIX=$(PKG_CONFIG_PATH="$GEANY_PC_PATH" pkg-config --variable=exec_prefix geany) &&
 		export PATH="$(cygpath -u "$GEANY_PREFIX")/bin:$PATH"
+else
+	GEANY_LIBDIR=$(PKG_CONFIG_PATH="$GEANY_PC_PATH" pkg-config --variable=libdir geany) &&
+		export LD_LIBRARY_PATH="$GEANY_LIBDIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+	# Else the tests would fall back to an installed plugin, and test that one
+	if [ -n "${AI_SIDEKICK_SO:-}" ] && ldd "$AI_SIDEKICK_SO" 2>&1 | grep "not found"; then
+		echo "Cannot load $AI_SIDEKICK_SO: libraries are missing" >&2
+		exit 1
+	fi
 fi
 
 GREEN='\033[0;32m'
