@@ -50,12 +50,26 @@ TESTS = $(HTML_TESTS)
 ifneq ($(CMARK_LIB),)
 TESTS += test_md_render
 endif
-# The web view layer of the preview with WebKitGTK (needs a display)
+# The web view layer of the preview with WebKitGTK, or on Windows (MSYS2) with
+# WebView2 (needs a display; on Windows the desktop, which SSH sessions don't
+# have)
+DISPLAY_TESTS = test_md_webview
+ifneq ($(MSYSTEM),)
+SRC_WEBVIEW = $(SRC)/md_webview_webview2.c $(SRC)/md_webview_common.c
+WEBVIEW_CFLAGS = -I$(SRC)/mingw $(shell pkg-config --cflags gtk+-3.0)
+WEBVIEW_LIBS = $(shell pkg-config --libs gtk+-3.0) -lole32
+TESTS += $(DISPLAY_TESTS)
+HAVE_DISPLAY = [ -z "$$SSH_CONNECTION" ]
+else
 WEBKIT_PKG = $(firstword $(shell pkg-config --exists webkit2gtk-4.1 && echo webkit2gtk-4.1) \
 	$(shell pkg-config --exists webkit2gtk-4.0 && echo webkit2gtk-4.0))
-DISPLAY_TESTS = test_md_webview
+SRC_WEBVIEW = $(SRC)/md_webview_webkit.c $(SRC)/md_webview_common.c
+WEBVIEW_CFLAGS = $(shell pkg-config --cflags gtk+-3.0 $(WEBKIT_PKG))
+WEBVIEW_LIBS = $(shell pkg-config --libs gtk+-3.0 $(WEBKIT_PKG))
 ifneq ($(WEBKIT_PKG),)
 TESTS += $(DISPLAY_TESTS)
+endif
+HAVE_DISPLAY = [ -n "$$DISPLAY$$WAYLAND_DISPLAY" ]
 endif
 
 # Run the tests $(1)
@@ -63,7 +77,7 @@ define run_tests
 	status=0; \
 	for t in $(1); do \
 		case " $(DISPLAY_TESTS) " in *" $$t "*) \
-			if [ -z "$$DISPLAY" ] && [ -z "$$WAYLAND_DISPLAY" ]; then \
+			if ! $(HAVE_DISPLAY); then \
 				echo "SKIP: $$t (no display)"; continue; \
 			fi;; \
 		esac; \
@@ -95,10 +109,9 @@ $(HTML_TESTS): %: %.c $(SRC_HTML) $(HDR_HTML)
 test_md_render: test_md_render.c $(SRC_RENDER) $(HDR_RENDER) $(CMARK_LIB)
 	$(CC) $(CFLAGS) $(INC) $(CMARK_INC) -DMD_PARSER_CMARK_GFM -o $@ $< $(SRC_RENDER) $(CMARK_LIB) $(LIBS)
 
-test_md_webview: test_md_webview.c $(SRC)/md_webview_webkit.c $(SRC)/md_webview_common.c $(SRC)/md_webview.h
-	$(CC) $(CFLAGS) -Wno-unused-parameter $(INC) $(shell pkg-config --cflags gtk+-3.0 $(WEBKIT_PKG)) -o $@ $< \
-		$(SRC)/md_webview_webkit.c $(SRC)/md_webview_common.c \
-		$(shell pkg-config --libs gtk+-3.0 $(WEBKIT_PKG))
+test_md_webview: test_md_webview.c $(SRC_WEBVIEW) $(SRC)/md_webview.h
+	$(CC) $(CFLAGS) -Wno-unused-parameter $(INC) $(WEBVIEW_CFLAGS) -o $@ $< \
+		$(SRC_WEBVIEW) $(WEBVIEW_LIBS)
 
 # The peg-markdown tests (not maintained); relinked when the library is rebuilt
 $(PEG_LIB_TESTS): %: %.c $(PEG_LIB) | peg-lib

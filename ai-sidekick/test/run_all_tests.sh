@@ -40,6 +40,13 @@ if [ -z "${AI_SIDEKICK_WEBKIT_SO:-}" ]; then
 	fi
 fi
 
+# On Windows (MSYS2), the plugin finds libgeany-0.dll of the installed Geany
+# with PATH
+if [ -n "${MSYSTEM:-}" ]; then
+	GEANY_PREFIX=$(PKG_CONFIG_PATH="${PKG_CONFIG_PATH:-/opt/lib/pkgconfig}" pkg-config --variable=exec_prefix geany) &&
+		export PATH="$(cygpath -u "$GEANY_PREFIX")/bin:$PATH"
+fi
+
 GREEN='\033[0;32m'
 RED='\033[0;31m'
 BLUE='\033[0;34m'
@@ -50,8 +57,13 @@ FAILED=0
 SKIPPED=0
 TOTAL=0
 
-# Tests marked "gtk" need a display (X11 or Wayland); CI builds have none
+# Tests marked "gtk" need a display (X11 or Wayland; on Windows (MSYS2) the
+# desktop, which SSH sessions don't have); CI builds have none
 has_display() {
+	if [ -n "${MSYSTEM:-}" ]; then
+		[ -z "${SSH_CONNECTION:-}" ]
+		return
+	fi
 	[ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ] ||
 		[ -S "${XDG_RUNTIME_DIR:-/nonexistent}/wayland-0" ]
 }

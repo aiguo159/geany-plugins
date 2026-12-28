@@ -101,6 +101,42 @@ static GtkWidget *find_widget_by_tooltip(GtkWidget *widget, const gchar *tooltip
 	return NULL;
 }
 
+/* The list of conversations in the widget of a history panel */
+static GtkWidget *find_history_tree_view(GtkWidget *hw)
+{
+	GtkWidget *tv = NULL;
+	GList *hw_children = gtk_container_get_children(GTK_CONTAINER(hw));
+	for (GList *l = hw_children; l != NULL; l = l->next)
+	{
+		if (GTK_IS_NOTEBOOK(l->data))
+		{
+			GtkWidget *page0 = gtk_notebook_get_nth_page(GTK_NOTEBOOK(l->data), 0);
+			if (GTK_IS_CONTAINER(page0))
+			{
+				GList *p0_children = gtk_container_get_children(GTK_CONTAINER(page0));
+				for (GList *p = p0_children; p != NULL; p = p->next)
+				{
+					if (GTK_IS_SCROLLED_WINDOW(p->data))
+					{
+						GtkWidget *child = gtk_bin_get_child(GTK_BIN(p->data));
+						if (GTK_IS_TREE_VIEW(child))
+							tv = child;
+					}
+				}
+				g_list_free(p0_children);
+			}
+		}
+		else if (GTK_IS_SCROLLED_WINDOW(l->data))
+		{
+			GtkWidget *child = gtk_bin_get_child(GTK_BIN(l->data));
+			if (GTK_IS_TREE_VIEW(child))
+				tv = child;
+		}
+	}
+	g_list_free(hw_children);
+	return tv;
+}
+
 static GtkWidget *find_widget_by_class(GtkWidget *widget, const gchar *cls)
 {
 	if (!widget) return NULL;
@@ -547,36 +583,7 @@ int main(int argc, char **argv)
 	/* Verify Bug 2: Title renderer is NOT editable on click by default */
 	GtkWidget *hw = history_get_widget_fn(hp);
 	g_assert_nonnull(hw);
-	GtkWidget *tv = NULL;
-	GList *hw_children = gtk_container_get_children(GTK_CONTAINER(hw));
-	for (GList *l = hw_children; l != NULL; l = l->next)
-	{
-		if (GTK_IS_NOTEBOOK(l->data))
-		{
-			GtkWidget *page0 = gtk_notebook_get_nth_page(GTK_NOTEBOOK(l->data), 0);
-			if (GTK_IS_CONTAINER(page0))
-			{
-				GList *p0_children = gtk_container_get_children(GTK_CONTAINER(page0));
-				for (GList *p = p0_children; p != NULL; p = p->next)
-				{
-					if (GTK_IS_SCROLLED_WINDOW(p->data))
-					{
-						GtkWidget *child = gtk_bin_get_child(GTK_BIN(p->data));
-						if (GTK_IS_TREE_VIEW(child))
-							tv = child;
-					}
-				}
-				g_list_free(p0_children);
-			}
-		}
-		else if (GTK_IS_SCROLLED_WINDOW(l->data))
-		{
-			GtkWidget *child = gtk_bin_get_child(GTK_BIN(l->data));
-			if (GTK_IS_TREE_VIEW(child))
-				tv = child;
-		}
-	}
-	g_list_free(hw_children);
+	GtkWidget *tv = find_history_tree_view(hw);
 	g_assert_nonnull(tv);
 	g_assert_true(GTK_IS_TREE_VIEW(tv));
 	GtkTreeViewColumn *tv_col = gtk_tree_view_get_column(GTK_TREE_VIEW(tv), 0);
@@ -1643,7 +1650,10 @@ int main(int argc, char **argv)
 	history_refresh_fn(hp);
 	while (gtk_events_pending()) gtk_main_iteration();
 
-	/* Activate c_mem2 (Claude) in tree view */
+	/* Activate c_mem2 (Claude) in tree view (of the panel created after the
+	 * simulated restart: the tree view found before is gone) */
+	tv = find_history_tree_view(history_get_widget_fn(hp));
+	g_assert_nonnull(tv);
 	GtkTreeModel *t_model = gtk_tree_view_get_model(GTK_TREE_VIEW(tv));
 	GtkTreeIter t_iter;
 	gboolean valid = gtk_tree_model_get_iter_first(t_model, &t_iter);

@@ -17,7 +17,7 @@ display (it is skipped without one).
 | Test | Covers |
 |------|--------|
 | `test_md_render` | `md_render_html()` with cmark-gfm: tables, footnotes, fenced code, heading ids, raw HTML, and the TeX math protection (`$`, `$$`, `\(`, `\[`; prices and other dollars that are no math, code, links, tables, emphasis around math; the source lines of the math kept) |
-| `test_md_webview` | the WebKitGTK web view of the preview (`md_webview.h`): loading a page, page script messages, running scripts, a script-made link click blocked |
+| `test_md_webview` | the web view of the preview (`md_webview.h`), with WebKitGTK or, on Windows (MSYS2), WebView2: loading a page, page script messages, running scripts, a script-made link click blocked |
 | `test_anchor_ids` | `{#id}` heading anchors |
 | `test_heading_anchor_ids` | automatic heading anchors |
 
